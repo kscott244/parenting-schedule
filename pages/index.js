@@ -9,119 +9,94 @@ const DC_COLOR  = '#e6a817';
 const SCHEDULE_START  = '2026-03-27';
 const START_PARENT    = 'b'; // Mom
 const CYCLE_START_DOW = 5;   // Friday
-const DISPLAY_MONTH   = 3;
-const DISPLAY_YEAR    = 2026;
-const NUM_MONTHS      = 10;
+const FIRST_MONTH     = 3;
+const FIRST_YEAR      = 2026;
 
 const EXCEPTIONS = {
   '2026-04-05': 'Easter Sunday — Mom picks kids up from Dad\'s home in the morning. Mom drops kids back to Dad at 2PM. Not at daycare.'
 };
 
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const SHORT_MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
-function isoDate(d) {
-  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const [START_YR, START_MO, START_DAY] = SCHEDULE_START.split('-').map(Number);
+const START_UTC = Date.UTC(START_YR, START_MO - 1, START_DAY);
+const DAYS_BACK = (new Date(START_UTC).getUTCDay() - CYCLE_START_DOW + 7) % 7;
+const ANCHOR_UTC = START_UTC - DAYS_BACK * 86400000;
+const CYCLE_OWNER = DAYS_BACK <= 2
+  ? START_PARENT
+  : DAYS_BACK <= 4
+    ? (START_PARENT === 'a' ? 'b' : 'a')
+    : START_PARENT;
+
+function ownerAtIdx(idx, threeNight) {
+  if (idx <= 2) return threeNight;
+  if (idx <= 4) return threeNight === 'a' ? 'b' : 'a';
+  return threeNight;
 }
 
-function buildSchedule() {
-  const startDate = new Date(SCHEDULE_START + 'T00:00:00');
-  const daysBack = (startDate.getDay() - CYCLE_START_DOW + 7) % 7;
-  const anchor = new Date(startDate);
-  anchor.setDate(anchor.getDate() - daysBack);
-
-  function ownerAtIdx(idx, threeNight) {
-    if (idx <= 2) return threeNight;
-    if (idx <= 4) return threeNight === 'a' ? 'b' : 'a';
-    return threeNight;
-  }
-  function isDropoff(idx) { return idx === 0 || idx === 3 || idx === 5; }
-
-  let cycleOwner;
-  if (daysBack <= 2) cycleOwner = START_PARENT;
-  else if (daysBack <= 4) cycleOwner = START_PARENT === 'a' ? 'b' : 'a';
-  else cycleOwner = START_PARENT;
-
-  const sched = {};
-  for (let i = 0; i < NUM_MONTHS * 31 + 15; i++) {
-    const d = new Date(anchor);
-    d.setDate(d.getDate() + i);
-    const idx = i % 7;
-    const cycleNum = Math.floor(i / 7);
-    const threeNight = cycleNum % 2 === 0 ? cycleOwner : (cycleOwner === 'a' ? 'b' : 'a');
-    const owner = ownerAtIdx(idx, threeNight);
-    let dropper = null;
-    if (isDropoff(idx)) {
-      const pi = idx === 0 ? 6 : idx - 1;
-      const pc = idx === 0 ? cycleNum - 1 : cycleNum;
-      const pt = pc % 2 === 0 ? cycleOwner : (cycleOwner === 'a' ? 'b' : 'a');
-      dropper = ownerAtIdx(pi, pt);
-    }
-    sched[isoDate(d)] = { owner, dropper, exception: EXCEPTIONS[isoDate(d)] || null };
-  }
-  return sched;
+function isDropoff(idx) {
+  return idx === 0 || idx === 3 || idx === 5;
 }
 
-const sched = buildSchedule();
+function getScheduleForDate(yr, mo, day) {
+  const dayUTC = Date.UTC(yr, mo - 1, day);
+  const i = Math.round((dayUTC - ANCHOR_UTC) / 86400000);
+  if (i < 0) return null;
 
-function DayCell({ day, mo, yr, info, closure }) {
-  if (!info) return <div style={styles.cell} />;
-
-  const iso = `${yr}-${String(mo).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-  const isClosed = !!closure;
-  const isExc = !!info.exception;
-
-  let leftColor, rightColor, label, isSplit = false;
-
-  if (isClosed) {
-    leftColor = rightColor = DC_COLOR;
-    label = <span style={{...styles.labelCenter, color: '#9a6800'}}>Closed</span>;
-  } else if (isExc) {
-    leftColor = rightColor = EXC_COLOR;
-    label = <span style={{...styles.labelCenter, color: '#6a00aa'}}>Exception</span>;
-  } else if (!info.dropper) {
-    leftColor = rightColor = info.owner === 'a' ? DAD_COLOR : MOM_COLOR;
-    label = <span style={{...styles.labelCenter, color: info.owner === 'a' ? '#1a4f8a' : '#c0392b'}}>
-      {info.owner === 'a' ? 'Dad' : 'Mom'}
-    </span>;
-  } else {
-    isSplit = true;
-    leftColor = info.dropper === 'a' ? DAD_COLOR : MOM_COLOR;
-    rightColor = info.owner === 'a' ? DAD_COLOR : MOM_COLOR;
-    label = <>
-      <span style={{color: info.dropper === 'a' ? '#1a4f8a' : '#c0392b', fontWeight:'bold', fontSize:8}}>
-        {info.dropper === 'a' ? 'Dad' : 'Mom'}
-      </span>
-      <span style={{color: info.owner === 'a' ? '#1a4f8a' : '#c0392b', fontWeight:'bold', fontSize:8}}>
-        {info.owner === 'a' ? 'Dad' : 'Mom'}
-      </span>
-    </>;
+  const idx = i % 7;
+  const cycleNum = Math.floor(i / 7);
+  const threeNight = cycleNum % 2 === 0 ? CYCLE_OWNER : (CYCLE_OWNER === 'a' ? 'b' : 'a');
+  const owner = ownerAtIdx(idx, threeNight);
+  let dropper = null;
+  if (isDropoff(idx)) {
+    const pi = idx === 0 ? 6 : idx - 1;
+    const pc = idx === 0 ? cycleNum - 1 : cycleNum;
+    const pt = pc % 2 === 0 ? CYCLE_OWNER : (CYCLE_OWNER === 'a' ? 'b' : 'a');
+    dropper = ownerAtIdx(pi, pt);
   }
-
-  const cellBg = isClosed ? '#fffbea' : '#fff';
-
-  return (
-    <div style={{...styles.cell, background: cellBg}}>
-      <span style={styles.dayNum}>{day}</span>
-      <div style={styles.shape}>
-        {isExc ? (
-          <div style={{...styles.shapeFill, background: EXC_COLOR, alignItems:'center', justifyContent:'center', fontSize:16}}>⚡</div>
-        ) : isClosed ? (
-          <div style={{...styles.shapeFill, background: DC_COLOR, alignItems:'center', justifyContent:'center', fontSize:16}}>🚫</div>
-        ) : isplit ? null : !info.dropper ? (
-          <div style={{...styles.shapeFill, background: leftColor}} />
-        ) : (
-          <div style={{display:'flex', width:'100%', height:'100%'}}>
-            <div style={{flex:1, background: leftColor, borderRadius: '4px 0 0 4px'}} />
-            <div style={{flex:1, background: rightColor, borderRadius: '0 4px 4px 0'}} />
-          </div>
-        )}
-      </div>
-      <div style={{...styles.labelRow, justifyContent: (!isplit && !info.dropper) || isClosed || isExc ? 'center' : 'space-between'}}>
-        {label}
-      </div>
-    </div>
-  );
+  const iso = `${yr}-${String(mo).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return { owner, dropper, exception: EXCEPTIONS[iso] || null };
 }
+
+function monthToIndex(yr, mo) {
+  return yr * 12 + (mo - 1);
+}
+
+function indexToMonth(index) {
+  return { yr: Math.floor(index / 12), mo: (index % 12) + 1 };
+}
+
+const FIRST_MONTH_INDEX = monthToIndex(FIRST_YEAR, FIRST_MONTH);
+
+function getDefaultRange(yr, mo) {
+  const start = Math.max(FIRST_MONTH_INDEX, monthToIndex(yr, mo));
+  let end = start + 11;
+  const endParts = indexToMonth(end);
+  if (endParts.mo >= 9) {
+    end = monthToIndex(endParts.yr, 12);
+  }
+  return { start, end };
+}
+
+function formatMonthRange(startIdx, endIdx) {
+  const s = indexToMonth(startIdx);
+  const e = indexToMonth(endIdx);
+  if (startIdx === endIdx) return `${SHORT_MONTHS[s.mo - 1]} ${s.yr}`;
+  if (s.yr === e.yr) return `${SHORT_MONTHS[s.mo - 1]} – ${SHORT_MONTHS[e.mo - 1]} ${s.yr}`;
+  return `${SHORT_MONTHS[s.mo - 1]} ${s.yr} – ${SHORT_MONTHS[e.mo - 1]} ${e.yr}`;
+}
+
+function formatKeyDate(iso) {
+  return new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+const INITIAL_RANGE = getDefaultRange(2026, 12);
 
 export default function Home() {
   const [closures, setClosures] = useState({});
@@ -130,8 +105,17 @@ export default function Home() {
   const [dcNote, setDcNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [range, setRange] = useState(INITIAL_RANGE);
+  const [selectedView, setSelectedView] = useState('upcoming');
+  const [currentYM, setCurrentYM] = useState({ yr: 2026, mo: 12 });
 
   useEffect(() => {
+    const now = new Date();
+    const yr = now.getFullYear();
+    const mo = now.getMonth() + 1;
+    setCurrentYM({ yr, mo });
+    setRange(getDefaultRange(yr, mo));
+
     fetch('/api/closures')
       .then(r => r.json())
       .then(data => { setClosures(data); setLoading(false); })
@@ -158,6 +142,16 @@ export default function Home() {
       });
       const data = await res.json();
       setClosures(data.closures);
+      const [cy, cm] = dcDate.split('-').map(Number);
+      if (cy && cm) {
+        const cIdx = monthToIndex(cy, cm);
+        if (cIdx >= FIRST_MONTH_INDEX) {
+          setRange(prev => ({
+            start: Math.min(prev.start, cIdx),
+            end: Math.max(prev.end, cIdx),
+          }));
+        }
+      }
       setModalOpen(false);
       setDcDate('');
       setDcNote('');
@@ -179,23 +173,61 @@ export default function Home() {
     } catch (e) {}
   }
 
-  const months = [];
-  for (let m = 0; m < NUM_MONTHS; m++) {
-    let mo = DISPLAY_MONTH + m;
-    let yr = DISPLAY_YEAR;
-    while (mo > 12) { mo -= 12; yr++; }
-    months.push({ mo, yr });
+  function handleViewChange(value) {
+    setSelectedView(value);
+    if (value === 'upcoming') {
+      setRange(getDefaultRange(currentYM.yr, currentYM.mo));
+    } else {
+      const yr = Number(value);
+      const start = Math.max(FIRST_MONTH_INDEX, monthToIndex(yr, 1));
+      const end = monthToIndex(yr, 12);
+      setRange({ start, end });
+    }
   }
+
+  function loadEarlier() {
+    setSelectedView('custom');
+    setRange(prev => ({
+      start: Math.max(FIRST_MONTH_INDEX, prev.start - 12),
+      end: prev.end,
+    }));
+  }
+
+  function loadMore() {
+    setSelectedView('custom');
+    setRange(prev => ({
+      start: prev.start,
+      end: prev.end + 12,
+    }));
+  }
+
+  const months = [];
+  for (let idx = range.start; idx <= range.end; idx++) {
+    months.push(indexToMonth(idx));
+  }
+
+  const endYear = indexToMonth(range.end).yr;
+  const maxYearOption = Math.max(currentYM.yr + 5, endYear + 5);
+  const yearOptions = [];
+  for (let y = FIRST_YEAR; y <= maxYearOption; y++) {
+    yearOptions.push(y);
+  }
+
+  const hasEarlier = range.start > FIRST_MONTH_INDEX;
+  const prevStart = Math.max(FIRST_MONTH_INDEX, range.start - 12);
+  const prevEnd = range.start - 1;
+  const nextStart = range.end + 1;
+  const nextEnd = range.end + 12;
 
   return (
     <>
       <Head>
-        <title>Parenting Schedule 2026</title>
+        <title>Parenting Schedule</title>
         <meta name="viewport" content="width=device-width, initial-scale=1" />
       </Head>
 
       <div style={styles.page}>
-        <h1 style={styles.h1}>Parenting Schedule 2026</h1>
+        <h1 style={styles.h1}>Parenting Schedule</h1>
         <p style={styles.subtitle}>
           All exchanges at daycare · Left = Drop-off · Right = Pickup
         </p>
@@ -210,25 +242,55 @@ export default function Home() {
           <LegItemIcon color={DC_COLOR} icon="✕" label="Daycare Closed" />
         </div>
 
-        {/* Daycare button */}
-        <div style={{textAlign:'right', maxWidth:700, margin:'0 auto 12px', padding:'0 8px'}}>
+        {/* Controls bar */}
+        <div style={styles.controlsBar}>
+          <div style={styles.yearControl}>
+            <label htmlFor="year-select" style={styles.yearLabel}>View:</label>
+            <select
+              id="year-select"
+              value={selectedView}
+              onChange={e => handleViewChange(e.target.value)}
+              style={styles.yearSelect}
+            >
+              <option value="upcoming">Upcoming</option>
+              {selectedView === 'custom' && (
+                <option value="custom">{formatMonthRange(range.start, range.end)}</option>
+              )}
+              {yearOptions.map(y => (
+                <option key={y} value={String(y)}>{y}</option>
+              ))}
+            </select>
+          </div>
           <button style={styles.dcBtn} onClick={() => setModalOpen(true)}>
             🚫 Mark Daycare Closed
           </button>
         </div>
 
+        {/* Earlier months button */}
+        {hasEarlier && (
+          <div style={{maxWidth:700, margin:'0 auto 12px', textAlign:'center'}}>
+            <button style={styles.rangeBtn} onClick={loadEarlier}>
+              ▲ Show Earlier Months ({formatMonthRange(prevStart, prevEnd)})
+            </button>
+          </div>
+        )}
+
         {/* Months */}
         {months.map(({ mo, yr }) => {
-          const firstDOW = new Date(yr, mo-1, 1).getDay();
-          const totalDays = new Date(yr, mo, 0).getDate();
-          const monthClosures = Object.entries(closures).filter(([d]) => {
-            const [y,m2] = d.split('-').map(Number);
-            return y === yr && m2 === mo;
-          });
-          const monthExceptions = Object.entries(sched).filter(([d, v]) => {
-            const [y,m2] = d.split('-').map(Number);
-            return y === yr && m2 === mo && v.exception;
-          });
+          const firstDOW = new Date(Date.UTC(yr, mo - 1, 1)).getUTCDay();
+          const totalDays = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+          const monthClosures = Object.entries(closures)
+            .filter(([d]) => {
+              const [y, m2] = d.split('-').map(Number);
+              return y === yr && m2 === mo;
+            })
+            .sort((a, b) => a[0].localeCompare(b[0]));
+          const monthExceptions = Object.entries(EXCEPTIONS)
+            .filter(([d]) => {
+              const [y, m2] = d.split('-').map(Number);
+              return y === yr && m2 === mo;
+            })
+            .sort((a, b) => a[0].localeCompare(b[0]));
 
           return (
             <div key={`${yr}-${mo}`} style={{maxWidth:700, margin:'0 auto 0'}}>
@@ -244,7 +306,7 @@ export default function Home() {
                   {Array(totalDays).fill(null).map((_, i) => {
                     const day = i + 1;
                     const iso = `${yr}-${String(mo).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-                    const info = sched[iso];
+                    const info = getScheduleForDate(yr, mo, day);
                     const closure = closures[iso];
                     return (
                       <DayCellFull key={day} day={day} iso={iso} info={info} closure={closure} onDelete={deleteClosure} />
@@ -263,7 +325,7 @@ export default function Home() {
                         <div key={date} style={styles.keyItem}>
                           <div style={{...styles.keyBullet, background: DC_COLOR}} />
                           <div style={{flex:1}}>
-                            <strong>{new Date(date+'T00:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})}</strong>
+                            <strong>{formatKeyDate(date)}</strong>
                             {' — '}{note}
                           </div>
                           <button onClick={() => deleteClosure(date)} style={styles.delBtn}>✕</button>
@@ -274,12 +336,12 @@ export default function Home() {
                   {monthExceptions.length > 0 && (
                     <div style={{...styles.keyBox, background:'#f5f0ff', border:'1px solid #c9b0f0'}}>
                       <div style={{...styles.keyTitle, color:'#5a00aa'}}>⚡ Exception Key</div>
-                      {monthExceptions.map(([date, info]) => (
+                      {monthExceptions.map(([date, note]) => (
                         <div key={date} style={styles.keyItem}>
                           <div style={{...styles.keyBullet, background: EXC_COLOR}} />
                           <div>
-                            <strong>{new Date(date+'T00:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})}</strong>
-                            {' — '}{info.exception}
+                            <strong>{formatKeyDate(date)}</strong>
+                            {' — '}{note}
                           </div>
                         </div>
                       ))}
@@ -291,6 +353,13 @@ export default function Home() {
             </div>
           );
         })}
+
+        {/* Load more months button */}
+        <div style={{maxWidth:700, margin:'4px auto 24px', textAlign:'center'}}>
+          <button style={styles.rangeBtn} onClick={loadMore}>
+            ▼ Load More Months ({formatMonthRange(nextStart, nextEnd)})
+          </button>
+        </div>
 
         {/* Modal */}
         {modalOpen && (
@@ -443,6 +512,11 @@ const styles = {
   subtitle: { textAlign:'center', fontSize:10, color:'#666', marginBottom:12 },
   legend: { display:'flex', justifyContent:'center', gap:12, marginBottom:14, flexWrap:'wrap', alignItems:'center' },
   legItem: { display:'flex', alignItems:'center', gap:5 },
+  controlsBar: { display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, flexWrap:'wrap', maxWidth:700, margin:'0 auto 12px', padding:'0 2px' },
+  yearControl: { display:'flex', alignItems:'center', gap:6 },
+  yearLabel: { fontSize:12, fontWeight:'bold', color:'#444' },
+  yearSelect: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'8px 10px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  rangeBtn: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'9px 16px', fontSize:12, fontWeight:'bold', cursor:'pointer', boxShadow:'0 1px 2px rgba(0,0,0,0.08)' },
   dcBtn: { background:DC_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 14px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   month: { background:'white', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 4px rgba(0,0,0,0.15)' },
   monthTitle: { background:'#222', color:'white', textAlign:'center', fontSize:13, fontWeight:'bold', padding:7, letterSpacing:1 },
