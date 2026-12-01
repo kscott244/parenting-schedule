@@ -1,113 +1,61 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import Head from 'next/head';
+import {
+  FIRST_YEAR,
+  FIRST_MONTH_INDEX,
+  MONTH_NAMES,
+  EXCEPTIONS,
+  DEFAULT_HOLI_DIWALI,
+  isoFromParts,
+  monthToIndex,
+  indexToMonth,
+  getDefaultRange,
+  formatMonthRange,
+  formatKeyDate,
+  formatFullDate,
+  formatTimestamp,
+  getDecreeDayInfo,
+  getEffectiveDayInfo,
+  getMonthHolidayKeyItems,
+  applyModeToOwnerDropper,
+  describeSchedule,
+} from '../lib/schedule';
 
-const DAD_COLOR = '#4472C4';
-const MOM_COLOR = '#E85555';
-const EXC_COLOR = '#8e44ad';
-const DC_COLOR  = '#e6a817';
-
-const SCHEDULE_START  = '2026-03-27';
-const START_PARENT    = 'b'; // Mom
-const CYCLE_START_DOW = 5;   // Friday
-const FIRST_MONTH     = 3;
-const FIRST_YEAR      = 2026;
-
-const EXCEPTIONS = {
-  '2026-04-05': 'Easter Sunday — Mom picks kids up from Dad\'s home in the morning. Mom drops kids back to Dad at 2PM. Not at daycare.'
-};
-
-const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-const SHORT_MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-
-const [START_YR, START_MO, START_DAY] = SCHEDULE_START.split('-').map(Number);
-const START_UTC = Date.UTC(START_YR, START_MO - 1, START_DAY);
-const DAYS_BACK = (new Date(START_UTC).getUTCDay() - CYCLE_START_DOW + 7) % 7;
-const ANCHOR_UTC = START_UTC - DAYS_BACK * 86400000;
-const CYCLE_OWNER = DAYS_BACK <= 2
-  ? START_PARENT
-  : DAYS_BACK <= 4
-    ? (START_PARENT === 'a' ? 'b' : 'a')
-    : START_PARENT;
-
-function ownerAtIdx(idx, threeNight) {
-  if (idx <= 2) return threeNight;
-  if (idx <= 4) return threeNight === 'a' ? 'b' : 'a';
-  return threeNight;
-}
-
-function isDropoff(idx) {
-  return idx === 0 || idx === 3 || idx === 5;
-}
-
-function getScheduleForDate(yr, mo, day) {
-  const dayUTC = Date.UTC(yr, mo - 1, day);
-  const i = Math.round((dayUTC - ANCHOR_UTC) / 86400000);
-  if (i < 0) return null;
-
-  const idx = i % 7;
-  const cycleNum = Math.floor(i / 7);
-  const threeNight = cycleNum % 2 === 0 ? CYCLE_OWNER : (CYCLE_OWNER === 'a' ? 'b' : 'a');
-  const owner = ownerAtIdx(idx, threeNight);
-  let dropper = null;
-  if (isDropoff(idx)) {
-    const pi = idx === 0 ? 6 : idx - 1;
-    const pc = idx === 0 ? cycleNum - 1 : cycleNum;
-    const pt = pc % 2 === 0 ? CYCLE_OWNER : (CYCLE_OWNER === 'a' ? 'b' : 'a');
-    dropper = ownerAtIdx(pi, pt);
-  }
-  const iso = `${yr}-${String(mo).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  return { owner, dropper, exception: EXCEPTIONS[iso] || null };
-}
-
-function monthToIndex(yr, mo) {
-  return yr * 12 + (mo - 1);
-}
-
-function indexToMonth(index) {
-  return { yr: Math.floor(index / 12), mo: (index % 12) + 1 };
-}
-
-const FIRST_MONTH_INDEX = monthToIndex(FIRST_YEAR, FIRST_MONTH);
-
-function getDefaultRange(yr, mo) {
-  const start = Math.max(FIRST_MONTH_INDEX, monthToIndex(yr, mo));
-  let end = start + 11;
-  const endParts = indexToMonth(end);
-  if (endParts.mo >= 9) {
-    end = monthToIndex(endParts.yr, 12);
-  }
-  return { start, end };
-}
-
-function formatMonthRange(startIdx, endIdx) {
-  const s = indexToMonth(startIdx);
-  const e = indexToMonth(endIdx);
-  if (startIdx === endIdx) return `${SHORT_MONTHS[s.mo - 1]} ${s.yr}`;
-  if (s.yr === e.yr) return `${SHORT_MONTHS[s.mo - 1]} – ${SHORT_MONTHS[e.mo - 1]} ${s.yr}`;
-  return `${SHORT_MONTHS[s.mo - 1]} ${s.yr} – ${SHORT_MONTHS[e.mo - 1]} ${e.yr}`;
-}
-
-function formatKeyDate(iso) {
-  return new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  });
-}
+const DAD_COLOR   = '#4472C4';
+const MOM_COLOR   = '#E85555';
+const HOL_COLOR   = '#7c3aed';
+const EXC_COLOR   = '#8e44ad';
+const DC_COLOR    = '#e6a817';
+const EDIT_COLOR  = '#d97706';
 
 const INITIAL_RANGE = getDefaultRange(2026, 12);
+const EDITORS = ['Ken (Dad)', 'Madu (Mom)'];
 
 export default function Home() {
-  const [closures, setClosures] = useState({});
-  const [modalOpen, setModalOpen] = useState(false);
-  const [dcDate, setDcDate] = useState('');
-  const [dcNote, setDcNote] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [overrides, setOverrides] = useState({ closures: {}, edits: {}, customHolidays: {} });
   const [range, setRange] = useState(INITIAL_RANGE);
   const [selectedView, setSelectedView] = useState('upcoming');
   const [currentYM, setCurrentYM] = useState({ yr: 2026, mo: 12 });
+  const [bannerOpen, setBannerOpen] = useState(true);
+  const [lastEditor, setLastEditor] = useState('Ken (Dad)');
+
+  // Day edit / closure modal state
+  const [dayModalOpen, setDayModalOpen] = useState(false);
+  const [editDate, setEditDate] = useState('');
+  const [editBy, setEditBy] = useState('Ken (Dad)');
+  const [editMode, setEditMode] = useState('keep');
+  const [editClosed, setEditClosed] = useState(false);
+  const [editClosedNote, setEditClosedNote] = useState('');
+  const [editNote, setEditNote] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  // Holi / Diwali modal state
+  const [hdModalOpen, setHdModalOpen] = useState(false);
+  const [hdYear, setHdYear] = useState(2027);
+  const [hdKind, setHdKind] = useState('holi');
+  const [hdDate, setHdDate] = useState('');
+  const [hdNote, setHdNote] = useState('');
+  const [hdBy, setHdBy] = useState('Ken (Dad)');
 
   useEffect(() => {
     const now = new Date();
@@ -116,68 +64,260 @@ export default function Home() {
     setCurrentYM({ yr, mo });
     setRange(getDefaultRange(yr, mo));
 
-    fetch('/api/closures')
-      .then(r => r.json())
-      .then(data => { setClosures(data); setLoading(false); })
-      .catch(() => setLoading(false));
+    try {
+      const savedEditor = localStorage.getItem('ps-last-editor');
+      if (savedEditor && EDITORS.includes(savedEditor)) {
+        setLastEditor(savedEditor);
+        setEditBy(savedEditor);
+        setHdBy(savedEditor);
+      }
+    } catch (e) {}
 
-    // Poll every 30 seconds for updates from other devices
-    const interval = setInterval(() => {
-      fetch('/api/closures')
+    const fetchOverrides = () => {
+      fetch('/api/overrides')
         .then(r => r.json())
-        .then(data => setClosures(data))
+        .then(data => {
+          if (data && typeof data === 'object') {
+            setOverrides({
+              closures: data.closures || {},
+              edits: data.edits || {},
+              customHolidays: data.customHolidays || {},
+            });
+          }
+        })
         .catch(() => {});
-    }, 30000);
+    };
+
+    fetchOverrides();
+    const interval = setInterval(fetchOverrides, 30000);
     return () => clearInterval(interval);
   }, []);
 
-  async function saveClosure() {
-    if (!dcDate) { alert('Please select a date.'); return; }
+  function rememberEditor(name) {
+    setLastEditor(name);
+    try {
+      localStorage.setItem('ps-last-editor', name);
+    } catch (e) {}
+  }
+
+  function ensureDateVisible(iso) {
+    if (!iso) return;
+    const [cy, cm] = iso.split('-').map(Number);
+    if (!cy || !cm) return;
+    const cIdx = monthToIndex(cy, cm);
+    if (cIdx >= FIRST_MONTH_INDEX) {
+      setRange(prev => {
+        if (cIdx >= prev.start && cIdx <= prev.end) return prev;
+        setSelectedView('custom');
+        return {
+          start: Math.min(prev.start, cIdx),
+          end: Math.max(prev.end, cIdx),
+        };
+      });
+    }
+  }
+
+  function openDayModal(iso = '') {
+    const targetIso = iso || '';
+    setEditDate(targetIso);
+    setEditBy(lastEditor);
+
+    if (targetIso) {
+      const existingEdit = overrides.edits[targetIso];
+      const rawClosure = overrides.closures[targetIso];
+      const existingClosure = rawClosure
+        ? (typeof rawClosure === 'string' ? { note: rawClosure } : rawClosure)
+        : null;
+      setEditMode(existingEdit ? existingEdit.mode : 'keep');
+      setEditNote(existingEdit ? existingEdit.note || '' : '');
+      setEditClosed(!!existingClosure);
+      setEditClosedNote(existingClosure ? existingClosure.note || '' : '');
+    } else {
+      setEditMode('keep');
+      setEditNote('');
+      setEditClosed(false);
+      setEditClosedNote('');
+    }
+    setDayModalOpen(true);
+  }
+
+  function handleModalDateChange(newIso) {
+    setEditDate(newIso);
+    const existingEdit = overrides.edits[newIso];
+    const rawClosure = overrides.closures[newIso];
+    const existingClosure = rawClosure
+      ? (typeof rawClosure === 'string' ? { note: rawClosure } : rawClosure)
+      : null;
+    setEditMode(existingEdit ? existingEdit.mode : 'keep');
+    setEditNote(existingEdit ? existingEdit.note || '' : '');
+    setEditClosed(!!existingClosure);
+    setEditClosedNote(existingClosure ? existingClosure.note || '' : '');
+  }
+
+  function openHoliDiwaliModal(year, kind = 'holi') {
+    const yr = year || Math.max(2027, currentYM.yr);
+    const key = `${yr}-${kind}`;
+    const custom = overrides.customHolidays[key];
+    const defaultDate = (DEFAULT_HOLI_DIWALI[yr] && DEFAULT_HOLI_DIWALI[yr][kind]) || '';
+    setHdYear(yr);
+    setHdKind(kind);
+    setHdDate(custom ? custom.date : defaultDate);
+    setHdNote(custom ? custom.note || '' : '');
+    setHdBy(lastEditor);
+    setHdModalOpen(true);
+  }
+
+  function switchHoliDiwaliSelection(yr, kind) {
+    const key = `${yr}-${kind}`;
+    const custom = overrides.customHolidays[key];
+    const defaultDate = (DEFAULT_HOLI_DIWALI[yr] && DEFAULT_HOLI_DIWALI[yr][kind]) || '';
+    setHdYear(yr);
+    setHdKind(kind);
+    setHdDate(custom ? custom.date : defaultDate);
+    setHdNote(custom ? custom.note || '' : '');
+  }
+
+  async function saveDayOverride() {
+    if (!editDate) {
+      alert('Please select a date.');
+      return;
+    }
+    if (!editBy) {
+      alert('Please select who is making this change.');
+      return;
+    }
+    const [y, m, d] = editDate.split('-').map(Number);
+    const base = getDecreeDayInfo(y, m, d, overrides.customHolidays);
+    const originalSummary = base ? base.summary : '';
+
+    rememberEditor(editBy);
     setSaving(true);
     try {
-      const res = await fetch('/api/closures', {
+      const res = await fetch('/api/overrides', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date: dcDate, note: dcNote || 'Daycare Closed' })
+        body: JSON.stringify({
+          action: 'saveDay',
+          date: editDate,
+          mode: editMode,
+          closed: editClosed,
+          closedNote: editClosedNote || 'Daycare Closed',
+          note: editNote,
+          by: editBy,
+          originalSummary,
+        }),
       });
       const data = await res.json();
-      setClosures(data.closures);
-      const [cy, cm] = dcDate.split('-').map(Number);
-      if (cy && cm) {
-        const cIdx = monthToIndex(cy, cm);
-        if (cIdx >= FIRST_MONTH_INDEX) {
-          setRange(prev => ({
-            start: Math.min(prev.start, cIdx),
-            end: Math.max(prev.end, cIdx),
-          }));
-        }
-      }
-      setModalOpen(false);
-      setDcDate('');
-      setDcNote('');
+      if (!res.ok) throw new Error(data.error || 'Failed');
+      setOverrides(data.overrides);
+      ensureDateVisible(editDate);
+      setDayModalOpen(false);
     } catch (e) {
-      alert('Failed to save. Please try again.');
+      alert('Failed to save change. Please try again.');
+    }
+    setSaving(false);
+  }
+
+  async function resetDayOverride(date, clearClosure = true) {
+    setSaving(true);
+    try {
+      const res = await fetch('/api/overrides', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'resetDay', date, clearClosure }),
+      });
+      const data = await res.json();
+      if (data.overrides) setOverrides(data.overrides);
+      setDayModalOpen(false);
+    } catch (e) {
+      alert('Failed to reset. Please try again.');
     }
     setSaving(false);
   }
 
   async function deleteClosure(date) {
     try {
-      const res = await fetch('/api/closures', {
-        method: 'DELETE',
+      const res = await fetch('/api/overrides', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date })
+        body: JSON.stringify({ action: 'deleteClosure', date }),
       });
       const data = await res.json();
-      setClosures(data.closures);
+      if (data.overrides) setOverrides(data.overrides);
     } catch (e) {}
+  }
+
+  async function deleteEditOnly(date) {
+    try {
+      const res = await fetch('/api/overrides', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'deleteEdit', date }),
+      });
+      const data = await res.json();
+      if (data.overrides) setOverrides(data.overrides);
+    } catch (e) {}
+  }
+
+  async function saveHoliDiwali() {
+    if (!hdDate) {
+      alert('Please select a date.');
+      return;
+    }
+    if (!hdDate.startsWith(`${hdYear}-`)) {
+      alert(`Please pick a date in ${hdYear}.`);
+      return;
+    }
+    rememberEditor(hdBy);
+    setSaving(true);
+    try {
+      const res = await fetch('/api/overrides', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'saveHolidayDate',
+          year: hdYear,
+          kind: hdKind,
+          date: hdDate,
+          note: hdNote,
+          by: hdBy,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed');
+      setOverrides(data.overrides);
+      ensureDateVisible(hdDate);
+      setHdModalOpen(false);
+    } catch (e) {
+      alert('Failed to save holiday date. Please try again.');
+    }
+    setSaving(false);
+  }
+
+  async function resetHoliDiwali(year, kind) {
+    setSaving(true);
+    try {
+      const res = await fetch('/api/overrides', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'resetHolidayDate', year, kind }),
+      });
+      const data = await res.json();
+      if (data.overrides) setOverrides(data.overrides);
+      const defaultDate = (DEFAULT_HOLI_DIWALI[year] && DEFAULT_HOLI_DIWALI[year][kind]) || '';
+      setHdDate(defaultDate);
+      setHdNote('');
+    } catch (e) {
+      alert('Failed to reset holiday date.');
+    }
+    setSaving(false);
   }
 
   function handleViewChange(value) {
     setSelectedView(value);
     if (value === 'upcoming') {
       setRange(getDefaultRange(currentYM.yr, currentYM.mo));
-    } else {
+    } else if (value !== 'custom') {
       const yr = Number(value);
       const start = Math.max(FIRST_MONTH_INDEX, monthToIndex(yr, 1));
       const end = monthToIndex(yr, 12);
@@ -201,6 +341,71 @@ export default function Home() {
     }));
   }
 
+  // Build global list of ALL manual edits, daycare closures, and custom Holi/Diwali changes across all months
+  const allChanges = useMemo(() => {
+    const list = [];
+    const cache = {};
+
+    for (const [date, edit] of Object.entries(overrides.edits || {})) {
+      const [y, m, d] = date.split('-').map(Number);
+      const base = y && m && d ? getDecreeDayInfo(y, m, d, overrides.customHolidays, cache) : null;
+      const orig = edit.originalSummary || (base ? base.summary : '');
+      const eff = base
+        ? (() => {
+            if (!edit.mode || edit.mode === 'keep') return orig;
+            const applied = applyModeToOwnerDropper(edit.mode, base.owner, base.dropper);
+            return describeSchedule(applied.owner, applied.dropper, null);
+          })()
+        : '';
+      list.push({
+        id: `edit-${date}`,
+        type: 'EDITED',
+        date,
+        by: edit.by || 'Parent',
+        at: edit.at || '',
+        detail:
+          edit.mode && edit.mode !== 'keep' && orig && eff && orig !== eff
+            ? `${orig} → ${eff}`
+            : (edit.note || 'Manual edit'),
+        note: edit.mode && edit.mode !== 'keep' ? edit.note : '',
+      });
+    }
+
+    for (const [key, ch] of Object.entries(overrides.customHolidays || {})) {
+      const [yrStr, kind] = key.split('-');
+      const label = kind === 'holi' ? 'Holi' : 'Diwali';
+      const movedText = ch.defaultDate && ch.defaultDate !== ch.date
+        ? `${label} ${yrStr} moved from ${formatKeyDate(ch.defaultDate)} → ${formatKeyDate(ch.date)}`
+        : `${label} ${yrStr} confirmed for ${formatKeyDate(ch.date)}`;
+      list.push({
+        id: `hol-${key}`,
+        type: 'HOLIDAY EDITED',
+        date: ch.date,
+        by: ch.by || 'Parent',
+        at: ch.at || '',
+        detail: movedText,
+        note: ch.note || '',
+        holidayKey: { year: Number(yrStr), kind },
+      });
+    }
+
+    for (const [date, raw] of Object.entries(overrides.closures || {})) {
+      const c = typeof raw === 'string' ? { note: raw } : raw;
+      list.push({
+        id: `closed-${date}`,
+        type: 'CLOSED',
+        date,
+        by: c.by || 'Parent',
+        at: c.at || '',
+        detail: c.note || 'Daycare Closed',
+        note: '',
+      });
+    }
+
+    list.sort((a, b) => a.date.localeCompare(b.date));
+    return list;
+  }, [overrides]);
+
   const months = [];
   for (let idx = range.start; idx <= range.end; idx++) {
     months.push(indexToMonth(idx));
@@ -219,6 +424,24 @@ export default function Home() {
   const nextStart = range.end + 1;
   const nextEnd = range.end + 12;
 
+  // Shared holiday cache for this render
+  const renderHolidayCache = {};
+
+  // Decree info for currently selected date in the Day Editor modal
+  const modalDecreeInfo = useMemo(() => {
+    if (!editDate) return null;
+    const [y, m, d] = editDate.split('-').map(Number);
+    if (!y || !m || !d) return null;
+    return getDecreeDayInfo(y, m, d, overrides.customHolidays);
+  }, [editDate, overrides.customHolidays]);
+
+  const modalExistingEdit = editDate ? overrides.edits[editDate] : null;
+  const modalExistingClosure = editDate && overrides.closures[editDate]
+    ? (typeof overrides.closures[editDate] === 'string'
+        ? { note: overrides.closures[editDate] }
+        : overrides.closures[editDate])
+    : null;
+
   return (
     <>
       <Head>
@@ -229,7 +452,7 @@ export default function Home() {
       <div style={styles.page}>
         <h1 style={styles.h1}>Parenting Schedule</h1>
         <p style={styles.subtitle}>
-          All exchanges at daycare · Left = Drop-off · Right = Pickup
+          Left = Drop-off · Right = Pickup · Non-daycare exchanges at Market 32, Bristol · Tap any date to edit
         </p>
 
         {/* Legend */}
@@ -238,7 +461,8 @@ export default function Home() {
           <LegItem color={MOM_COLOR} label="Mom full day" />
           <LegItemSplit left={DAD_COLOR} right={MOM_COLOR} label="Dad drops / Mom picks up" />
           <LegItemSplit left={MOM_COLOR} right={DAD_COLOR} label="Mom drops / Dad picks up" />
-          <LegItemIcon color={EXC_COLOR} icon="⚡" label="Exception" />
+          <LegItemIcon color={HOL_COLOR} icon="★" label="Holiday (Decree)" />
+          <LegItemIcon color={EDIT_COLOR} icon="✎" label="Edited" />
           <LegItemIcon color={DC_COLOR} icon="✕" label="Daycare Closed" />
         </div>
 
@@ -261,10 +485,69 @@ export default function Home() {
               ))}
             </select>
           </div>
-          <button style={styles.dcBtn} onClick={() => setModalOpen(true)}>
-            🚫 Mark Daycare Closed
-          </button>
+          <div style={{display:'flex', gap:6, flexWrap:'wrap', justifyContent:'flex-end'}}>
+            <button style={styles.hdBtn} onClick={() => openHoliDiwaliModal(Math.max(2027, currentYM.yr), 'holi')}>
+              🪔 Holi / Diwali
+            </button>
+            <button style={styles.dcBtn} onClick={() => openDayModal('')}>
+              ✏️ Edit Date / Closed
+            </button>
+          </div>
         </div>
+
+        {/* Global Change Alert Banner — makes ANY edit/closure immediately obvious */}
+        {allChanges.length > 0 && (
+          <div style={styles.alertBanner}>
+            <div
+              style={styles.alertHeader}
+              onClick={() => setBannerOpen(o => !o)}
+              role="button"
+              tabIndex={0}
+            >
+              <span>
+                ✎ {allChanges.length} Calendar {allChanges.length === 1 ? 'Change' : 'Changes'} Active (Edited / Closed)
+              </span>
+              <span style={{fontSize:11}}>{bannerOpen ? '▲ Hide' : '▼ Review'}</span>
+            </div>
+            {bannerOpen && (
+              <div style={styles.alertList}>
+                {allChanges.map(item => (
+                  <div
+                    key={item.id}
+                    style={styles.alertRow}
+                    onClick={() => {
+                      ensureDateVisible(item.date);
+                      if (item.holidayKey) {
+                        openHoliDiwaliModal(item.holidayKey.year, item.holidayKey.kind);
+                      } else {
+                        openDayModal(item.date);
+                      }
+                    }}
+                  >
+                    <span
+                      style={{
+                        ...styles.alertPill,
+                        background: item.type === 'CLOSED' ? DC_COLOR : EDIT_COLOR,
+                      }}
+                    >
+                      {item.type}
+                    </span>
+                    <div style={{flex:1, minWidth:0}}>
+                      <div>
+                        <strong>{formatFullDate(item.date)}</strong> — {item.detail}
+                        {item.note ? ` (${item.note})` : ''}
+                      </div>
+                      <div style={{fontSize:10, color:'#7c4a03', marginTop:1}}>
+                        Changed by <strong>{item.by}</strong>
+                        {item.at ? ` · ${formatTimestamp(item.at)}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Earlier months button */}
         {hasEarlier && (
@@ -279,12 +562,25 @@ export default function Home() {
         {months.map(({ mo, yr }) => {
           const firstDOW = new Date(Date.UTC(yr, mo - 1, 1)).getUTCDay();
           const totalDays = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
-          const monthClosures = Object.entries(closures)
+
+          const dayInfos = [];
+          for (let i = 0; i < totalDays; i++) {
+            const day = i + 1;
+            dayInfos.push({
+              day,
+              iso: isoFromParts(yr, mo, day),
+              info: getEffectiveDayInfo(yr, mo, day, overrides, renderHolidayCache),
+            });
+          }
+
+          const monthEdits = dayInfos.filter(d => d.info && d.info.isEdited);
+          const monthClosures = Object.entries(overrides.closures || {})
             .filter(([d]) => {
               const [y, m2] = d.split('-').map(Number);
               return y === yr && m2 === mo;
             })
             .sort((a, b) => a[0].localeCompare(b[0]));
+          const monthHolidays = getMonthHolidayKeyItems(yr, mo, overrides.customHolidays, renderHolidayCache);
           const monthExceptions = Object.entries(EXCEPTIONS)
             .filter(([d]) => {
               const [y, m2] = d.split('-').map(Number);
@@ -295,7 +591,7 @@ export default function Home() {
           return (
             <div key={`${yr}-${mo}`} style={{maxWidth:700, margin:'0 auto 0'}}>
               <div style={styles.month}>
-                <div style={styles.monthTitle}>{MONTH_NAMES[mo-1].toUpperCase()} {yr}</div>
+                <div style={styles.monthTitle}>{MONTH_NAMES[mo - 1].toUpperCase()} {yr}</div>
                 <div style={styles.calGrid}>
                   {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d => (
                     <div key={d} style={styles.dow}>{d}</div>
@@ -303,36 +599,139 @@ export default function Home() {
                   {Array(firstDOW).fill(null).map((_, i) => (
                     <div key={`e${i}`} style={styles.emptyCell} />
                   ))}
-                  {Array(totalDays).fill(null).map((_, i) => {
-                    const day = i + 1;
-                    const iso = `${yr}-${String(mo).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-                    const info = getScheduleForDate(yr, mo, day);
-                    const closure = closures[iso];
-                    return (
-                      <DayCellFull key={day} day={day} iso={iso} info={info} closure={closure} onDelete={deleteClosure} />
-                    );
-                  })}
+                  {dayInfos.map(({ day, iso, info }) => (
+                    <DayCellFull
+                      key={day}
+                      day={day}
+                      iso={iso}
+                      info={info}
+                      onSelect={() => info && openDayModal(iso)}
+                    />
+                  ))}
                 </div>
               </div>
 
               {/* Keys */}
-              {(monthClosures.length > 0 || monthExceptions.length > 0) && (
+              {(monthEdits.length > 0 || monthClosures.length > 0 || monthHolidays.length > 0 || monthExceptions.length > 0) && (
                 <div>
+                  {monthEdits.length > 0 && (
+                    <div style={{...styles.keyBox, background:'#fff4e5', border:'1.5px solid #d97706'}}>
+                      <div style={{...styles.keyTitle, color:'#9a3412'}}>✎ Edited Dates (Manual Changes)</div>
+                      {monthEdits.map(({ iso, info }) => {
+                        const ed = info.edit;
+                        const ch = info.holiday && info.holiday.customHoliday;
+                        return (
+                          <div key={iso} style={styles.keyItem}>
+                            <div style={{...styles.keyBullet, background: EDIT_COLOR}} />
+                            <div style={{flex:1}}>
+                              <strong>{formatKeyDate(iso)}</strong>
+                              {ed && (
+                                <>
+                                  {' — '}
+                                  {ed.mode && ed.mode !== 'keep' && info.originalSummary !== info.effectiveSummary ? (
+                                    <>
+                                      <span>Was: <em>{info.originalSummary}</em></span>
+                                      {' → '}
+                                      <strong>Now: {info.effectiveSummary}</strong>
+                                    </>
+                                  ) : (
+                                    <span>{info.effectiveSummary}</span>
+                                  )}
+                                  {ed.note ? ` · "${ed.note}"` : ''}
+                                  <div style={styles.auditMeta}>
+                                    Edited by <strong>{ed.by || 'Parent'}</strong>
+                                    {ed.at ? ` · ${formatTimestamp(ed.at)}` : ''}
+                                  </div>
+                                </>
+                              )}
+                              {ch && (
+                                <>
+                                  {' — '}
+                                  <strong>{ch.label}</strong>
+                                  {ch.defaultDate && ch.defaultDate !== ch.date
+                                    ? ` moved from ${formatKeyDate(ch.defaultDate)} → ${formatKeyDate(ch.date)}`
+                                    : ' date confirmed'}
+                                  {ch.note ? ` · "${ch.note}"` : ''}
+                                  <div style={styles.auditMeta}>
+                                    Updated by <strong>{ch.by || 'Parent'}</strong>
+                                    {ch.at ? ` · ${formatTimestamp(ch.at)}` : ''}
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                            <div style={{display:'flex', gap:4, flexShrink:0}}>
+                              {ed && (
+                                <button
+                                  onClick={() => deleteEditOnly(iso)}
+                                  style={styles.resetSmallBtn}
+                                  title="Restore default schedule"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                              {ch && (
+                                <button
+                                  onClick={() => resetHoliDiwali(yr, ch.kind)}
+                                  style={styles.resetSmallBtn}
+                                  title="Restore default holiday date"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {monthClosures.length > 0 && (
                     <div style={{...styles.keyBox, background:'#fffbea', border:'1px solid #e6c84e'}}>
                       <div style={{...styles.keyTitle, color:'#9a6800'}}>🚫 Daycare Closures</div>
-                      {monthClosures.map(([date, note]) => (
-                        <div key={date} style={styles.keyItem}>
-                          <div style={{...styles.keyBullet, background: DC_COLOR}} />
-                          <div style={{flex:1}}>
-                            <strong>{formatKeyDate(date)}</strong>
-                            {' — '}{note}
+                      {monthClosures.map(([date, raw]) => {
+                        const c = typeof raw === 'string' ? { note: raw } : raw;
+                        return (
+                          <div key={date} style={styles.keyItem}>
+                            <div style={{...styles.keyBullet, background: DC_COLOR}} />
+                            <div style={{flex:1}}>
+                              <strong>{formatKeyDate(date)}</strong>
+                              {' — '}{c.note || 'Daycare Closed'}
+                              {(c.by || c.at) && (
+                                <div style={styles.auditMeta}>
+                                  Marked by <strong>{c.by || 'Parent'}</strong>
+                                  {c.at ? ` · ${formatTimestamp(c.at)}` : ''}
+                                </div>
+                              )}
+                            </div>
+                            <button onClick={() => deleteClosure(date)} style={styles.delBtn} title="Remove closure">✕</button>
                           </div>
-                          <button onClick={() => deleteClosure(date)} style={styles.delBtn}>✕</button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {monthHolidays.length > 0 && (
+                    <div style={{...styles.keyBox, background:'#f5f0ff', border:'1px solid #c9b0f0'}}>
+                      <div style={{...styles.keyTitle, color:'#5a00aa'}}>★ Holidays (Aug 12, 2026 Decree)</div>
+                      {monthHolidays.map(item => (
+                        <div key={item.key} style={styles.keyItem}>
+                          <div style={{...styles.keyBullet, background: HOL_COLOR}} />
+                          <div style={{flex:1}}>
+                            <strong>{item.dateLabel} — {item.title}:</strong> {item.detail}
+                          </div>
+                          {(item.isTentative || item.isCustomHoliday) && (
+                            <button
+                              onClick={() => openHoliDiwaliModal(yr, item.key.includes('holi') || item.title.includes('Holi') ? 'holi' : 'diwali')}
+                              style={styles.inlineActionBtn}
+                            >
+                              Edit Date
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
                   )}
+
                   {monthExceptions.length > 0 && (
                     <div style={{...styles.keyBox, background:'#f5f0ff', border:'1px solid #c9b0f0'}}>
                       <div style={{...styles.keyTitle, color:'#5a00aa'}}>⚡ Exception Key</div>
@@ -361,30 +760,238 @@ export default function Home() {
           </button>
         </div>
 
-        {/* Modal */}
-        {modalOpen && (
-          <div style={styles.overlay} onClick={(e) => { if (e.target === e.currentTarget) setModalOpen(false); }}>
+        {/* Day Editor / Closure Modal */}
+        {dayModalOpen && (
+          <div style={styles.overlay} onClick={e => { if (e.target === e.currentTarget) setDayModalOpen(false); }}>
             <div style={styles.modal}>
-              <h3 style={{fontSize:16, marginBottom:16, color:'#222'}}>🚫 Mark Daycare Closed</h3>
+              <h3 style={{fontSize:16, margin:'0 0 12px', color:'#222'}}>✏️ Edit Date / Daycare Closed</h3>
+
               <label style={styles.label}>Date</label>
               <input
                 type="date"
-                value={dcDate}
-                onChange={e => setDcDate(e.target.value)}
+                value={editDate}
+                onChange={e => handleModalDateChange(e.target.value)}
                 style={styles.input}
               />
-              <label style={styles.label}>Reason (optional)</label>
+
+              {modalDecreeInfo && (
+                <div style={styles.defaultBox}>
+                  <div style={{fontSize:11, fontWeight:'bold', color:'#444', marginBottom:2}}>
+                    Decree Default ({formatFullDate(editDate)}):
+                  </div>
+                  <div style={{fontSize:12, color:'#222'}}>
+                    <strong>{modalDecreeInfo.summary}</strong>
+                    {modalDecreeInfo.holiday ? ` · ${modalDecreeInfo.holiday.title}` : ''}
+                  </div>
+                  {modalDecreeInfo.holiday && (
+                    <div style={{fontSize:11, color:'#555', marginTop:2}}>{modalDecreeInfo.holiday.detail}</div>
+                  )}
+                </div>
+              )}
+
+              {(modalExistingEdit || modalExistingClosure) && (
+                <div style={styles.existingAuditBox}>
+                  {modalExistingEdit && (
+                    <div>
+                      ✎ Currently edited by <strong>{modalExistingEdit.by || 'Parent'}</strong>
+                      {modalExistingEdit.at ? ` (${formatTimestamp(modalExistingEdit.at)})` : ''}
+                    </div>
+                  )}
+                  {modalExistingClosure && (
+                    <div>
+                      🚫 Daycare marked closed by <strong>{modalExistingClosure.by || 'Parent'}</strong>
+                      {modalExistingClosure.at ? ` (${formatTimestamp(modalExistingClosure.at)})` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <label style={styles.label}>Who is making this change?</label>
+              <div style={{display:'flex', gap:8, marginBottom:12}}>
+                {EDITORS.map(name => (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => setEditBy(name)}
+                    style={{
+                      ...styles.editorPill,
+                      background: editBy === name ? '#222' : '#f3f3f3',
+                      color: editBy === name ? 'white' : '#333',
+                      borderColor: editBy === name ? '#222' : '#ccc',
+                    }}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+
+              <label style={styles.label}>Schedule Override</label>
+              <select
+                value={editMode}
+                onChange={e => setEditMode(e.target.value)}
+                style={styles.input}
+              >
+                <option value="keep">Keep decree schedule (no parent change)</option>
+                <option value="dad">Dad full day</option>
+                <option value="mom">Mom full day</option>
+                <option value="dad-mom">Dad drops / Mom picks up</option>
+                <option value="mom-dad">Mom drops / Dad picks up</option>
+              </select>
+
+              <label style={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={editClosed}
+                  onChange={e => setEditClosed(e.target.checked)}
+                />
+                <span>🚫 Mark Daycare / School Closed on this date</span>
+              </label>
+
+              {editClosed && (
+                <>
+                  <label style={styles.label}>Closure Reason (optional)</label>
+                  <input
+                    type="text"
+                    value={editClosedNote}
+                    onChange={e => setEditClosedNote(e.target.value)}
+                    placeholder="e.g. Staff Training Day / Holiday Closed"
+                    style={styles.input}
+                  />
+                </>
+              )}
+
+              <label style={styles.label}>Edit Note / Reason (optional)</label>
               <input
                 type="text"
-                value={dcNote}
-                onChange={e => setDcNote(e.target.value)}
-                placeholder="e.g. Staff Training Day"
+                value={editNote}
+                onChange={e => setEditNote(e.target.value)}
+                placeholder="e.g. Swapped per OFW message"
                 style={styles.input}
               />
-              <div style={{display:'flex', gap:10, marginTop:4}}>
-                <button style={styles.cancelBtn} onClick={() => setModalOpen(false)}>Cancel</button>
-                <button style={styles.saveBtn} onClick={saveClosure} disabled={saving}>
-                  {saving ? 'Saving...' : 'Save'}
+
+              <div style={{display:'flex', gap:8, marginTop:4}}>
+                <button style={styles.cancelBtn} onClick={() => setDayModalOpen(false)}>Cancel</button>
+                {(modalExistingEdit || modalExistingClosure) && (
+                  <button
+                    style={styles.resetModalBtn}
+                    onClick={() => resetDayOverride(editDate, true)}
+                    disabled={saving}
+                  >
+                    Reset Default
+                  </button>
+                )}
+                <button style={styles.saveEditBtn} onClick={saveDayOverride} disabled={saving}>
+                  {saving ? 'Saving...' : 'Save Change'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Holi / Diwali Editor Modal */}
+        {hdModalOpen && (
+          <div style={styles.overlay} onClick={e => { if (e.target === e.currentTarget) setHdModalOpen(false); }}>
+            <div style={styles.modal}>
+              <h3 style={{fontSize:16, margin:'0 0 6px', color:'#222'}}>🪔 Set Holi / Diwali Date</h3>
+              <p style={{fontSize:11, color:'#555', margin:'0 0 12px', lineHeight:1.4}}>
+                Per Agreement p. 7, Mom gets 1 day each for Holi and Diwali with 30 days&apos; notice (coinciding with the school holiday if applicable). Updating a date moves it from the default and marks it <strong>EDITED</strong>.
+              </p>
+
+              <div style={{display:'flex', gap:8, marginBottom:12}}>
+                <div style={{flex:1}}>
+                  <label style={styles.label}>Year</label>
+                  <select
+                    value={hdYear}
+                    onChange={e => switchHoliDiwaliSelection(Number(e.target.value), hdKind)}
+                    style={{...styles.input, marginBottom:0}}
+                  >
+                    {yearOptions.map(y => (
+                      <option key={y} value={y}>{y}</option>
+                    ))}
+                  </select>
+                </div>
+                <div style={{flex:1}}>
+                  <label style={styles.label}>Holiday</label>
+                  <select
+                    value={hdKind}
+                    onChange={e => switchHoliDiwaliSelection(hdYear, e.target.value)}
+                    style={{...styles.input, marginBottom:0}}
+                  >
+                    <option value="holi">Holi</option>
+                    <option value="diwali">Diwali</option>
+                  </select>
+                </div>
+              </div>
+
+              {(() => {
+                const def = DEFAULT_HOLI_DIWALI[hdYear] && DEFAULT_HOLI_DIWALI[hdYear][hdKind];
+                const cust = overrides.customHolidays[`${hdYear}-${hdKind}`];
+                return (
+                  <div style={styles.defaultBox}>
+                    <div style={{fontSize:11, color:'#444'}}>
+                      Standard US default: <strong>{def ? formatFullDate(def) : 'Not pre-populated'}</strong>
+                    </div>
+                    {cust && (
+                      <div style={{fontSize:11, color:'#9a3412', marginTop:3}}>
+                        ✎ Currently set to <strong>{formatFullDate(cust.date)}</strong> by <strong>{cust.by}</strong>
+                        {cust.at ? ` (${formatTimestamp(cust.at)})` : ''}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              <label style={styles.label}>Confirmed Date ({hdYear})</label>
+              <input
+                type="date"
+                value={hdDate}
+                min={`${hdYear}-01-01`}
+                max={`${hdYear}-12-31`}
+                onChange={e => setHdDate(e.target.value)}
+                style={styles.input}
+              />
+
+              <label style={styles.label}>Who is updating this?</label>
+              <div style={{display:'flex', gap:8, marginBottom:12}}>
+                {EDITORS.map(name => (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => setHdBy(name)}
+                    style={{
+                      ...styles.editorPill,
+                      background: hdBy === name ? '#222' : '#f3f3f3',
+                      color: hdBy === name ? 'white' : '#333',
+                      borderColor: hdBy === name ? '#222' : '#ccc',
+                    }}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+
+              <label style={styles.label}>Note (optional)</label>
+              <input
+                type="text"
+                value={hdNote}
+                onChange={e => setHdNote(e.target.value)}
+                placeholder="e.g. 30-day notice sent on OFW"
+                style={styles.input}
+              />
+
+              <div style={{display:'flex', gap:8, marginTop:4}}>
+                <button style={styles.cancelBtn} onClick={() => setHdModalOpen(false)}>Cancel</button>
+                {overrides.customHolidays[`${hdYear}-${hdKind}`] && (
+                  <button
+                    style={styles.resetModalBtn}
+                    onClick={() => resetHoliDiwali(hdYear, hdKind)}
+                    disabled={saving}
+                  >
+                    Reset Default
+                  </button>
+                )}
+                <button style={styles.saveEditBtn} onClick={saveHoliDiwali} disabled={saving}>
+                  {saving ? 'Saving...' : 'Save Date'}
                 </button>
               </div>
             </div>
@@ -395,78 +1002,120 @@ export default function Home() {
   );
 }
 
-function DayCellFull({ day, iso, info, closure, onDelete }) {
+function DayCellFull({ day, iso, info, onSelect }) {
   if (!info) return <div style={styles.cell} />;
 
-  const isClosed = !!closure;
+  const isClosed = !!info.closure;
+  const isEdited = !!info.isEdited;
   const isExc = !!info.exception;
-  const cellBg = isClosed ? '#fffbea' : '#fff';
+  const holBadge = info.holiday ? info.holiday.badge : (info.postHolidayNote ? info.postHolidayNote.badge : null);
 
-  let shapeContent;
-  let labelContent;
+  let cellBg = '#fff';
+  let cellShadow = 'none';
+  if (isEdited) {
+    cellBg = '#fff4e5';
+    cellShadow = `inset 0 0 0 2px ${EDIT_COLOR}`;
+  } else if (isClosed) {
+    cellBg = '#fffbea';
+  } else if (holBadge) {
+    cellBg = '#faf6ff';
+  }
 
-  if (isClosed) {
-    // Show original Mom/Dad colors with 🚫 overlaid on top
-    let baseShape;
-    if (!info.dropper) {
-      const color = info.owner === 'a' ? DAD_COLOR : MOM_COLOR;
-      baseShape = <div style={{...styles.shapeFill, background: color}} />;
-    } else {
-      const lc = info.dropper === 'a' ? DAD_COLOR : MOM_COLOR;
-      const rc = info.owner === 'a' ? DAD_COLOR : MOM_COLOR;
-      baseShape = (
-        <div style={{display:'flex', width:'100%', height:'100%'}}>
-          <div style={{flex:1, background: lc, borderRadius:'4px 0 0 4px'}} />
-          <div style={{flex:1, background: rc, borderRadius:'0 4px 4px 0'}} />
-        </div>
-      );
-    }
-    shapeContent = (
-      <div style={{position:'relative', width:'100%', height:'100%'}}>
-        {baseShape}
-        <div style={{position:'absolute', inset:0, display:'flex', alignItems:'center', justifyContent:'center'}}>
-          <div style={{background:'white', borderRadius:4, padding:'1px 5px', fontSize:8, fontWeight:'bold', color:'#333', boxShadow:'0 1px 3px rgba(0,0,0,0.4)', letterSpacing:0.3}}>CLOSED</div>
-        </div>
+  let baseShape;
+  if (isExc) {
+    baseShape = (
+      <div style={{...styles.shapeFill, background: EXC_COLOR, display:'flex', alignItems:'center', justifyContent:'center', fontSize:18}}>
+        ⚡
       </div>
     );
-    labelContent = <span style={{...styles.labelCenter, color:'#9a6800', fontSize:7}}>Closed</span>;
-  } else if (isExc) {
-    shapeContent = <div style={{...styles.shapeFill, background: EXC_COLOR, display:'flex', alignItems:'center', justifyContent:'center', fontSize:18}}>⚡</div>;
-    labelContent = <span style={{...styles.labelCenter, color:'#6a00aa'}}>Exception</span>;
   } else if (!info.dropper) {
     const color = info.owner === 'a' ? DAD_COLOR : MOM_COLOR;
-    shapeContent = <div style={{...styles.shapeFill, background: color}} />;
-    labelContent = <span style={{...styles.labelCenter, color: info.owner === 'a' ? '#1a4f8a' : '#c0392b'}}>
-      {info.owner === 'a' ? 'Dad' : 'Mom'}
-    </span>;
+    baseShape = <div style={{...styles.shapeFill, background: color}} />;
   } else {
     const lc = info.dropper === 'a' ? DAD_COLOR : MOM_COLOR;
     const rc = info.owner === 'a' ? DAD_COLOR : MOM_COLOR;
-    shapeContent = (
+    baseShape = (
       <div style={{display:'flex', width:'100%', height:'100%'}}>
         <div style={{flex:1, background: lc, borderRadius:'4px 0 0 4px'}} />
         <div style={{flex:1, background: rc, borderRadius:'0 4px 4px 0'}} />
       </div>
     );
+  }
+
+  const badges = [];
+  if (isClosed) {
+    badges.push({ text: 'CLOSED', bg: 'white', color: '#333' });
+  }
+  if (holBadge && !isExc && (!isEdited || info.isCustomHoliday)) {
+    badges.push({ text: holBadge, bg: 'rgba(106, 0, 170, 0.92)', color: 'white' });
+  }
+  if (isEdited) {
+    badges.push({ text: 'EDITED', bg: EDIT_COLOR, color: 'white' });
+  }
+
+  const shapeContent = badges.length > 0 ? (
+    <div style={{position:'relative', width:'100%', height:'100%'}}>
+      {baseShape}
+      <div style={styles.badgeOverlay}>
+        {badges.map(b => (
+          <div
+            key={b.text}
+            style={{
+              ...styles.cellBadge,
+              background: b.bg,
+              color: b.color,
+            }}
+          >
+            {b.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  ) : baseShape;
+
+  let labelContent;
+  if (isExc) {
+    labelContent = <span style={{...styles.labelCenter, color:'#6a00aa'}}>Exception</span>;
+  } else if (!info.dropper) {
+    labelContent = (
+      <span style={{...styles.labelCenter, color: info.owner === 'a' ? '#1a4f8a' : '#c0392b'}}>
+        {info.owner === 'a' ? 'Dad' : 'Mom'}
+      </span>
+    );
+  } else {
     labelContent = (
       <>
-        <span style={{color: info.dropper==='a'?'#1a4f8a':'#c0392b', fontWeight:'bold', fontSize:8}}>
-          {info.dropper==='a'?'Dad':'Mom'}
+        <span style={{color: info.dropper === 'a' ? '#1a4f8a' : '#c0392b', fontWeight:'bold', fontSize:8}}>
+          {info.dropper === 'a' ? 'Dad' : 'Mom'}
         </span>
-        <span style={{color: info.owner==='a'?'#1a4f8a':'#c0392b', fontWeight:'bold', fontSize:8}}>
-          {info.owner==='a'?'Dad':'Mom'}
+        <span style={{color: info.owner === 'a' ? '#1a4f8a' : '#c0392b', fontWeight:'bold', fontSize:8}}>
+          {info.owner === 'a' ? 'Dad' : 'Mom'}
         </span>
       </>
     );
   }
 
   return (
-    <div style={{...styles.cell, background: cellBg}}>
-      <span style={styles.dayNum}>{day}</span>
+    <div
+      style={{...styles.cell, background: cellBg, boxShadow: cellShadow, cursor:'pointer'}}
+      onClick={onSelect}
+      role="button"
+      tabIndex={0}
+      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); } }}
+      title={`${iso} — ${info.effectiveSummary}${isEdited ? ' (EDITED)' : ''}${isClosed ? ' (Daycare Closed)' : ''} — Click to edit`}
+    >
+      <div style={styles.dayTopRow}>
+        <span style={styles.dayNum}>{day}</span>
+        {isEdited ? (
+          <span style={{fontSize:9, color: EDIT_COLOR, fontWeight:'bold', lineHeight:1}}>✎</span>
+        ) : holBadge ? (
+          <span style={{fontSize:8, color: HOL_COLOR, fontWeight:'bold', lineHeight:1}}>★</span>
+        ) : null}
+      </div>
       <div style={styles.shape}>{shapeContent}</div>
       <div style={{
         ...styles.labelRow,
-        justifyContent: !info.dropper || isClosed || isExc ? 'center' : 'space-between'
+        justifyContent: !info.dropper || isExc ? 'center' : 'space-between',
       }}>
         {labelContent}
       </div>
@@ -498,7 +1147,7 @@ function LegItemSplit({ left, right, label }) {
 function LegItemIcon({ color, icon, label }) {
   return (
     <div style={styles.legItem}>
-      <div style={{width:18, height:18, borderRadius:3, background:color, display:'flex', alignItems:'center', justifyContent:'center', fontSize:10, flexShrink:0}}>
+      <div style={{width:18, height:18, borderRadius:3, background:color, color:'white', display:'flex', alignItems:'center', justifyContent:'center', fontSize:10, fontWeight:'bold', flexShrink:0}}>
         {icon}
       </div>
       <span style={{fontSize:10}}>{label}</span>
@@ -509,35 +1158,52 @@ function LegItemIcon({ color, icon, label }) {
 const styles = {
   page: { fontFamily:'Arial,sans-serif', background:'#f0f0f0', minHeight:'100vh', padding:'14px 8px', boxSizing:'border-box' },
   h1: { textAlign:'center', fontSize:18, fontWeight:'bold', marginBottom:4, color:'#222' },
-  subtitle: { textAlign:'center', fontSize:10, color:'#666', marginBottom:12 },
-  legend: { display:'flex', justifyContent:'center', gap:12, marginBottom:14, flexWrap:'wrap', alignItems:'center' },
+  subtitle: { textAlign:'center', fontSize:10, color:'#555', marginBottom:12, lineHeight:1.4 },
+  legend: { display:'flex', justifyContent:'center', gap:10, marginBottom:14, flexWrap:'wrap', alignItems:'center' },
   legItem: { display:'flex', alignItems:'center', gap:5 },
   controlsBar: { display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, flexWrap:'wrap', maxWidth:700, margin:'0 auto 12px', padding:'0 2px' },
   yearControl: { display:'flex', alignItems:'center', gap:6 },
   yearLabel: { fontSize:12, fontWeight:'bold', color:'#444' },
   yearSelect: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'8px 10px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   rangeBtn: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'9px 16px', fontSize:12, fontWeight:'bold', cursor:'pointer', boxShadow:'0 1px 2px rgba(0,0,0,0.08)' },
-  dcBtn: { background:DC_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 14px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  hdBtn: { background:HOL_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  dcBtn: { background:DC_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  alertBanner: { maxWidth:700, margin:'0 auto 12px', background:'#fff4e5', border:'1.5px solid #d97706', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 3px rgba(217,119,6,0.18)' },
+  alertHeader: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'8px 12px', background:'#fde6c4', color:'#9a3412', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  alertList: { padding:'6px 10px' },
+  alertRow: { display:'flex', alignItems:'flex-start', gap:8, padding:'6px 4px', borderBottom:'1px solid #f5d3a1', fontSize:11, color:'#333', cursor:'pointer' },
+  alertPill: { color:'white', fontSize:9, fontWeight:'bold', padding:'2px 6px', borderRadius:4, flexShrink:0, marginTop:1, letterSpacing:0.3 },
   month: { background:'white', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 4px rgba(0,0,0,0.15)' },
   monthTitle: { background:'#222', color:'white', textAlign:'center', fontSize:13, fontWeight:'bold', padding:7, letterSpacing:1 },
   calGrid: { display:'grid', gridTemplateColumns:'repeat(7, 1fr)' },
   dow: { textAlign:'center', fontSize:9, fontWeight:'bold', padding:'4px 1px', background:'#eee', border:'1px solid #ddd', color:'#555' },
-  cell: { border:'1px solid #e8e8e8', height:72, padding:'3px 2px 2px', display:'flex', flexDirection:'column', alignItems:'center', overflow:'hidden' },
-  emptyCell: { border:'1px solid #e8e8e8', height:72, background:'#fafafa' },
-  dayNum: { fontSize:10, fontWeight:'bold', color:'#333', alignSelf:'flex-start', paddingLeft:2, marginBottom:2, lineHeight:1 },
-  shape: { width:'90%', flex:1, borderRadius:5, overflow:'hidden', display:'flex', marginBottom:3 },
+  cell: { border:'1px solid #e8e8e8', height:76, padding:'3px 2px 2px', display:'flex', flexDirection:'column', alignItems:'center', overflow:'hidden', boxSizing:'border-box' },
+  emptyCell: { border:'1px solid #e8e8e8', height:76, background:'#fafafa', boxSizing:'border-box' },
+  dayTopRow: { display:'flex', justifyContent:'space-between', alignItems:'center', width:'100%', padding:'0 2px', marginBottom:2, boxSizing:'border-box' },
+  dayNum: { fontSize:10, fontWeight:'bold', color:'#333', lineHeight:1 },
+  shape: { width:'92%', flex:1, borderRadius:5, overflow:'hidden', display:'flex', marginBottom:3 },
   shapeFill: { width:'100%', height:'100%' },
+  badgeOverlay: { position:'absolute', inset:0, display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:2, pointerEvents:'none' },
+  cellBadge: { borderRadius:4, padding:'1px 4px', fontSize:7, fontWeight:'bold', boxShadow:'0 1px 3px rgba(0,0,0,0.45)', letterSpacing:0.2, lineHeight:1.2, maxWidth:'94%', textAlign:'center', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' },
   labelRow: { display:'flex', width:'95%', lineHeight:1, padding:'0 1px' },
   labelCenter: { textAlign:'center', width:'100%', fontWeight:'bold', fontSize:8 },
   keyBox: { borderRadius:'0 0 8px 8px', padding:'10px 14px', marginBottom:0 },
   keyTitle: { fontSize:10, fontWeight:'bold', marginBottom:6, textTransform:'uppercase', letterSpacing:'0.4px' },
-  keyItem: { display:'flex', gap:8, alignItems:'flex-start', fontSize:11, color:'#333', marginBottom:4, lineHeight:1.4 },
+  keyItem: { display:'flex', gap:8, alignItems:'flex-start', fontSize:11, color:'#333', marginBottom:5, lineHeight:1.4 },
   keyBullet: { width:14, height:14, borderRadius:3, flexShrink:0, marginTop:1 },
+  auditMeta: { fontSize:10, color:'#777', marginTop:1 },
   delBtn: { background:'none', border:'none', color:'#c0392b', fontSize:14, cursor:'pointer', padding:'0 4px', flexShrink:0 },
+  resetSmallBtn: { background:'white', border:'1px solid #d97706', color:'#9a3412', borderRadius:4, fontSize:10, fontWeight:'bold', padding:'2px 7px', cursor:'pointer', flexShrink:0 },
+  inlineActionBtn: { background:'white', border:'1px solid #7c3aed', color:'#5a00aa', borderRadius:4, fontSize:10, fontWeight:'bold', padding:'2px 7px', cursor:'pointer', flexShrink:0 },
   overlay: { position:'fixed', inset:0, background:'rgba(0,0,0,0.5)', zIndex:100, display:'flex', alignItems:'flex-end', justifyContent:'center' },
-  modal: { background:'white', borderRadius:'16px 16px 0 0', padding:'24px 22px 40px', width:'100%', maxWidth:500 },
+  modal: { background:'white', borderRadius:'16px 16px 0 0', padding:'20px 20px 32px', width:'100%', maxWidth:500, maxHeight:'90vh', overflowY:'auto', boxSizing:'border-box' },
+  defaultBox: { background:'#f5f5f7', border:'1px solid #ddd', borderRadius:7, padding:'8px 10px', marginBottom:12 },
+  existingAuditBox: { background:'#fff4e5', border:'1px solid #d97706', borderRadius:7, padding:'7px 10px', marginBottom:12, fontSize:11, color:'#9a3412', lineHeight:1.4 },
+  editorPill: { flex:1, padding:'9px 10px', border:'1.5px solid #ccc', borderRadius:7, fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  checkboxRow: { display:'flex', alignItems:'center', gap:8, fontSize:12, fontWeight:'bold', color:'#333', marginBottom:12, cursor:'pointer' },
   label: { display:'block', fontSize:12, fontWeight:'bold', color:'#444', marginBottom:5 },
   input: { width:'100%', padding:'9px 10px', border:'1px solid #ccc', borderRadius:6, fontSize:13, marginBottom:12, boxSizing:'border-box' },
   cancelBtn: { flex:1, padding:10, background:'#eee', color:'#444', border:'none', borderRadius:6, fontSize:13, cursor:'pointer' },
-  saveBtn: { flex:1, padding:10, background:DC_COLOR, color:'white', border:'none', borderRadius:6, fontSize:13, fontWeight:'bold', cursor:'pointer' },
+  resetModalBtn: { flex:1, padding:10, background:'#fee2e2', color:'#b91c1c', border:'none', borderRadius:6, fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  saveEditBtn: { flex:1.3, padding:10, background:EDIT_COLOR, color:'white', border:'none', borderRadius:6, fontSize:13, fontWeight:'bold', cursor:'pointer' },
 };
