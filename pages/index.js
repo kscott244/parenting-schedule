@@ -39,6 +39,12 @@ export default function Home() {
   const [bannerOpen, setBannerOpen] = useState(true);
   const [lastEditor, setLastEditor] = useState('Ken (Dad)');
 
+  // PIN state (in-memory only for current browser session; verified server-side)
+  const [sessionPin, setSessionPin] = useState('');
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [pinPrompt, setPinPrompt] = useState(null); // { title, payload, onSuccess }
+
   // Day edit / closure modal state
   const [dayModalOpen, setDayModalOpen] = useState(false);
   const [editDate, setEditDate] = useState('');
@@ -121,6 +127,8 @@ export default function Home() {
     const targetIso = iso || '';
     setEditDate(targetIso);
     setEditBy(lastEditor);
+    setPinInput(sessionPin);
+    setPinError('');
 
     if (targetIso) {
       const existingEdit = overrides.edits[targetIso];
@@ -164,6 +172,8 @@ export default function Home() {
     setHdDate(custom ? custom.date : defaultDate);
     setHdNote(custom ? custom.note || '' : '');
     setHdBy(lastEditor);
+    setPinInput(sessionPin);
+    setPinError('');
     setHdModalOpen(true);
   }
 
@@ -175,15 +185,78 @@ export default function Home() {
     setHdKind(kind);
     setHdDate(custom ? custom.date : defaultDate);
     setHdNote(custom ? custom.note || '' : '');
+    setPinError('');
+  }
+
+  async function postOverride(payload, pinToUse) {
+    const res = await fetch('/api/overrides', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, pin: pinToUse }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const err = new Error(data.error || 'Failed to save change.');
+      err.status = res.status;
+      throw err;
+    }
+    setSessionPin(pinToUse);
+    if (data.overrides) setOverrides(data.overrides);
+    return data;
+  }
+
+  async function runProtectedInline(title, payload, onSuccess) {
+    if (sessionPin) {
+      try {
+        await postOverride(payload, sessionPin);
+        if (onSuccess) onSuccess();
+        return;
+      } catch (e) {
+        if (e.status === 401) {
+          setSessionPin('');
+        } else {
+          alert(e.message || 'Failed to update.');
+          return;
+        }
+      }
+    }
+    setPinInput('');
+    setPinError('');
+    setPinPrompt({ title, payload, onSuccess });
+  }
+
+  async function submitPinPrompt() {
+    if (!pinPrompt) return;
+    const trimmed = pinInput.trim();
+    if (!trimmed) {
+      setPinError('Please enter the PIN.');
+      return;
+    }
+    setSaving(true);
+    setPinError('');
+    try {
+      await postOverride(pinPrompt.payload, trimmed);
+      const cb = pinPrompt.onSuccess;
+      setPinPrompt(null);
+      if (cb) cb();
+    } catch (e) {
+      setPinError(e.message || 'Incorrect PIN.');
+    }
+    setSaving(false);
   }
 
   async function saveDayOverride() {
     if (!editDate) {
-      alert('Please select a date.');
+      setPinError('Please select a date.');
       return;
     }
     if (!editBy) {
-      alert('Please select who is making this change.');
+      setPinError('Please select who is making this change.');
+      return;
+    }
+    const trimmedPin = pinInput.trim();
+    if (!trimmedPin) {
+      setPinError('Please enter the PIN to save changes.');
       return;
     }
     const [y, m, d] = editDate.split('-').map(Number);
@@ -192,11 +265,10 @@ export default function Home() {
 
     rememberEditor(editBy);
     setSaving(true);
+    setPinError('');
     try {
-      const res = await fetch('/api/overrides', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      await postOverride(
+        {
           action: 'saveDay',
           date: editDate,
           mode: editMode,
@@ -205,110 +277,99 @@ export default function Home() {
           note: editNote,
           by: editBy,
           originalSummary,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed');
-      setOverrides(data.overrides);
+        },
+        trimmedPin
+      );
       ensureDateVisible(editDate);
       setDayModalOpen(false);
     } catch (e) {
-      alert('Failed to save change. Please try again.');
+      setPinError(e.message || 'Failed to save change.');
     }
     setSaving(false);
   }
 
   async function resetDayOverride(date, clearClosure = true) {
+    const trimmedPin = pinInput.trim();
+    if (!trimmedPin) {
+      setPinError('Please enter the PIN to reset this date.');
+      return;
+    }
     setSaving(true);
+    setPinError('');
     try {
-      const res = await fetch('/api/overrides', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'resetDay', date, clearClosure }),
-      });
-      const data = await res.json();
-      if (data.overrides) setOverrides(data.overrides);
+      await postOverride({ action: 'resetDay', date, clearClosure }, trimmedPin);
       setDayModalOpen(false);
     } catch (e) {
-      alert('Failed to reset. Please try again.');
+      setPinError(e.message || 'Failed to reset.');
     }
     setSaving(false);
   }
 
-  async function deleteClosure(date) {
-    try {
-      const res = await fetch('/api/overrides', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'deleteClosure', date }),
-      });
-      const data = await res.json();
-      if (data.overrides) setOverrides(data.overrides);
-    } catch (e) {}
+  function deleteClosure(date) {
+    runProtectedInline(`Remove daycare closure (${formatKeyDate(date)})`, { action: 'deleteClosure', date });
   }
 
-  async function deleteEditOnly(date) {
-    try {
-      const res = await fetch('/api/overrides', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'deleteEdit', date }),
-      });
-      const data = await res.json();
-      if (data.overrides) setOverrides(data.overrides);
-    } catch (e) {}
+  function deleteEditOnly(date) {
+    runProtectedInline(`Restore default schedule (${formatKeyDate(date)})`, { action: 'deleteEdit', date });
   }
 
   async function saveHoliDiwali() {
     if (!hdDate) {
-      alert('Please select a date.');
+      setPinError('Please select a date.');
       return;
     }
     if (!hdDate.startsWith(`${hdYear}-`)) {
-      alert(`Please pick a date in ${hdYear}.`);
+      setPinError(`Please pick a date in ${hdYear}.`);
+      return;
+    }
+    const trimmedPin = pinInput.trim();
+    if (!trimmedPin) {
+      setPinError('Please enter the PIN to save changes.');
       return;
     }
     rememberEditor(hdBy);
     setSaving(true);
+    setPinError('');
     try {
-      const res = await fetch('/api/overrides', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      await postOverride(
+        {
           action: 'saveHolidayDate',
           year: hdYear,
           kind: hdKind,
           date: hdDate,
           note: hdNote,
           by: hdBy,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed');
-      setOverrides(data.overrides);
+        },
+        trimmedPin
+      );
       ensureDateVisible(hdDate);
       setHdModalOpen(false);
     } catch (e) {
-      alert('Failed to save holiday date. Please try again.');
+      setPinError(e.message || 'Failed to save holiday date.');
     }
     setSaving(false);
   }
 
-  async function resetHoliDiwali(year, kind) {
+  async function resetHoliDiwali(year, kind, fromModal = false) {
+    const label = kind === 'holi' ? 'Holi' : 'Diwali';
+    if (!fromModal) {
+      runProtectedInline(`Restore default ${label} ${year} date`, { action: 'resetHolidayDate', year, kind });
+      return;
+    }
+    const trimmedPin = pinInput.trim();
+    if (!trimmedPin) {
+      setPinError('Please enter the PIN to reset this holiday date.');
+      return;
+    }
     setSaving(true);
+    setPinError('');
     try {
-      const res = await fetch('/api/overrides', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'resetHolidayDate', year, kind }),
-      });
-      const data = await res.json();
-      if (data.overrides) setOverrides(data.overrides);
+      await postOverride({ action: 'resetHolidayDate', year, kind }, trimmedPin);
       const defaultDate = (DEFAULT_HOLI_DIWALI[year] && DEFAULT_HOLI_DIWALI[year][kind]) || '';
       setHdDate(defaultDate);
       setHdNote('');
     } catch (e) {
-      alert('Failed to reset holiday date.');
+      setPinError(e.message || 'Failed to reset holiday date.');
     }
     setSaving(false);
   }
@@ -487,10 +548,10 @@ export default function Home() {
           </div>
           <div style={{display:'flex', gap:6, flexWrap:'wrap', justifyContent:'flex-end'}}>
             <button style={styles.hdBtn} onClick={() => openHoliDiwaliModal(Math.max(2027, currentYM.yr), 'holi')}>
-              🪔 Holi / Diwali
+              🔒 Holi / Diwali
             </button>
             <button style={styles.dcBtn} onClick={() => openDayModal('')}>
-              ✏️ Edit Date / Closed
+              🔒 Edit Date / Closed
             </button>
           </div>
         </div>
@@ -869,6 +930,21 @@ export default function Home() {
                 style={styles.input}
               />
 
+              <label style={styles.label}>🔒 PIN (required to save or reset)</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                autoComplete="off"
+                autoCorrect="off"
+                value={pinInput}
+                onChange={e => { setPinInput(e.target.value); setPinError(''); }}
+                placeholder="Enter PIN"
+                style={styles.input}
+              />
+
+              {pinError && <div style={styles.pinErrorBox}>{pinError}</div>}
+
               <div style={{display:'flex', gap:8, marginTop:4}}>
                 <button style={styles.cancelBtn} onClick={() => setDayModalOpen(false)}>Cancel</button>
                 {(modalExistingEdit || modalExistingClosure) && (
@@ -979,12 +1055,27 @@ export default function Home() {
                 style={styles.input}
               />
 
+              <label style={styles.label}>🔒 PIN (required to save or reset)</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                autoComplete="off"
+                autoCorrect="off"
+                value={pinInput}
+                onChange={e => { setPinInput(e.target.value); setPinError(''); }}
+                placeholder="Enter PIN"
+                style={styles.input}
+              />
+
+              {pinError && <div style={styles.pinErrorBox}>{pinError}</div>}
+
               <div style={{display:'flex', gap:8, marginTop:4}}>
                 <button style={styles.cancelBtn} onClick={() => setHdModalOpen(false)}>Cancel</button>
                 {overrides.customHolidays[`${hdYear}-${hdKind}`] && (
                   <button
                     style={styles.resetModalBtn}
-                    onClick={() => resetHoliDiwali(hdYear, hdKind)}
+                    onClick={() => resetHoliDiwali(hdYear, hdKind, true)}
                     disabled={saving}
                   >
                     Reset Default
@@ -992,6 +1083,36 @@ export default function Home() {
                 )}
                 <button style={styles.saveEditBtn} onClick={saveHoliDiwali} disabled={saving}>
                   {saving ? 'Saving...' : 'Save Date'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Quick PIN Prompt Modal for inline Reset / Remove buttons */}
+        {pinPrompt && (
+          <div style={styles.overlay} onClick={e => { if (e.target === e.currentTarget) setPinPrompt(null); }}>
+            <div style={styles.modal}>
+              <h3 style={{fontSize:16, margin:'0 0 8px', color:'#222'}}>🔒 Enter PIN</h3>
+              <p style={{fontSize:12, color:'#555', margin:'0 0 12px'}}>{pinPrompt.title}</p>
+              <input
+                type="password"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                autoComplete="off"
+                autoCorrect="off"
+                autoFocus
+                value={pinInput}
+                onChange={e => { setPinInput(e.target.value); setPinError(''); }}
+                onKeyDown={e => { if (e.key === 'Enter') submitPinPrompt(); }}
+                placeholder="Enter PIN"
+                style={styles.input}
+              />
+              {pinError && <div style={styles.pinErrorBox}>{pinError}</div>}
+              <div style={{display:'flex', gap:8, marginTop:4}}>
+                <button style={styles.cancelBtn} onClick={() => setPinPrompt(null)}>Cancel</button>
+                <button style={styles.saveEditBtn} onClick={submitPinPrompt} disabled={saving}>
+                  {saving ? 'Checking...' : 'Confirm'}
                 </button>
               </div>
             </div>
@@ -1203,6 +1324,7 @@ const styles = {
   checkboxRow: { display:'flex', alignItems:'center', gap:8, fontSize:12, fontWeight:'bold', color:'#333', marginBottom:12, cursor:'pointer' },
   label: { display:'block', fontSize:12, fontWeight:'bold', color:'#444', marginBottom:5 },
   input: { width:'100%', padding:'9px 10px', border:'1px solid #ccc', borderRadius:6, fontSize:13, marginBottom:12, boxSizing:'border-box' },
+  pinErrorBox: { background:'#fee2e2', border:'1px solid #ef4444', color:'#b91c1c', borderRadius:6, padding:'7px 10px', fontSize:12, fontWeight:'bold', marginBottom:10 },
   cancelBtn: { flex:1, padding:10, background:'#eee', color:'#444', border:'none', borderRadius:6, fontSize:13, cursor:'pointer' },
   resetModalBtn: { flex:1, padding:10, background:'#fee2e2', color:'#b91c1c', border:'none', borderRadius:6, fontSize:12, fontWeight:'bold', cursor:'pointer' },
   saveEditBtn: { flex:1.3, padding:10, background:EDIT_COLOR, color:'white', border:'none', borderRadius:6, fontSize:13, fontWeight:'bold', cursor:'pointer' },

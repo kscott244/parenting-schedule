@@ -1,5 +1,6 @@
 import { loadOverrides, saveOverrides } from '../../lib/store';
 import { DEFAULT_HOLI_DIWALI } from '../../lib/schedule';
+import { verifyEditPin } from '../../lib/auth';
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_MODES = new Set(['keep', 'dad', 'mom', 'dad-mom', 'mom-dad']);
@@ -19,6 +20,10 @@ export default function handler(req, res) {
 
   if (req.method === 'POST') {
     const body = req.body || {};
+    const auth = verifyEditPin(body.pin);
+    if (!auth.ok) {
+      return res.status(auth.status).json({ error: auth.error });
+    }
     const { action } = body;
     const data = loadOverrides();
     const nowIso = new Date().toISOString();
