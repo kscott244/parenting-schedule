@@ -27,12 +27,13 @@ const HOL_COLOR   = '#7c3aed';
 const EXC_COLOR   = '#8e44ad';
 const DC_COLOR    = '#e6a817';
 const EDIT_COLOR  = '#d97706';
+const PROP_COLOR  = '#059669';
 
 const INITIAL_RANGE = getDefaultRange(2026, 12);
 const EDITORS = ['Ken (Dad)', 'Madu (Mom)'];
 
 export default function Home() {
-  const [overrides, setOverrides] = useState({ closures: {}, edits: {}, customHolidays: {} });
+  const [overrides, setOverrides] = useState({ closures: {}, edits: {}, customHolidays: {}, proposals: {} });
   const [range, setRange] = useState(INITIAL_RANGE);
   const [selectedView, setSelectedView] = useState('upcoming');
   const [currentYM, setCurrentYM] = useState({ yr: 2026, mo: 12 });
@@ -43,7 +44,7 @@ export default function Home() {
   const [sessionPin, setSessionPin] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
-  const [pinPrompt, setPinPrompt] = useState(null); // { title, payload, onSuccess }
+  const [pinPrompt, setPinPrompt] = useState(null); // { title, payload, endpoint, onSuccess }
 
   // Day edit / closure modal state
   const [dayModalOpen, setDayModalOpen] = useState(false);
@@ -62,6 +63,24 @@ export default function Home() {
   const [hdDate, setHdDate] = useState('');
   const [hdNote, setHdNote] = useState('');
   const [hdBy, setHdBy] = useState('Ken (Dad)');
+
+  // Propose Swap / Confirmation workflow state
+  const [propModalOpen, setPropModalOpen] = useState(false);
+  const [propTab, setPropTab] = useState('new'); // 'new' | 'list'
+  const [propTitle, setPropTitle] = useState('');
+  const [propNote, setPropNote] = useState('');
+  const [propRows, setPropRows] = useState([
+    { date: '', mode: 'dad', detail: '' },
+    { date: '', mode: 'mom', detail: '' },
+  ]);
+  const [createdProposal, setCreatedProposal] = useState(null);
+  const [copiedKey, setCopiedKey] = useState('');
+
+  // Confirmation card (when opening ?proposal=<id> or previewing a proposal)
+  const [activeProposal, setActiveProposal] = useState(null);
+  const [activeProposalError, setActiveProposalError] = useState('');
+  const [respondNote, setRespondNote] = useState('');
+  const [responding, setResponding] = useState(false);
 
   useEffect(() => {
     const now = new Date();
@@ -88,6 +107,7 @@ export default function Home() {
               closures: data.closures || {},
               edits: data.edits || {},
               customHolidays: data.customHolidays || {},
+              proposals: data.proposals || {},
             });
           }
         })
@@ -95,6 +115,29 @@ export default function Home() {
     };
 
     fetchOverrides();
+
+    // Check if opened via a confirmation link (?proposal=<id>)
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const pid = params.get('proposal');
+      if (pid) {
+        fetch(`/api/proposals?id=${encodeURIComponent(pid)}`)
+          .then(r => r.json().then(d => ({ ok: r.ok, d })))
+          .then(({ ok, d }) => {
+            if (ok && d.proposal) {
+              setActiveProposal(d.proposal);
+              setActiveProposalError('');
+              if (d.proposal.changes && d.proposal.changes[0]) {
+                ensureDateVisible(d.proposal.changes[0].date);
+              }
+            } else {
+              setActiveProposalError(d.error || 'This proposal link was not found.');
+            }
+          })
+          .catch(() => setActiveProposalError('Could not load proposal. Please refresh.'));
+      }
+    } catch (e) {}
+
     const interval = setInterval(fetchOverrides, 30000);
     return () => clearInterval(interval);
   }, []);
@@ -188,8 +231,8 @@ export default function Home() {
     setPinError('');
   }
 
-  async function postOverride(payload, pinToUse) {
-    const res = await fetch('/api/overrides', {
+  async function postOverride(payload, pinToUse, endpoint = '/api/overrides') {
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, pin: pinToUse }),
@@ -201,14 +244,21 @@ export default function Home() {
       throw err;
     }
     setSessionPin(pinToUse);
-    if (data.overrides) setOverrides(data.overrides);
+    if (data.overrides) {
+      setOverrides({
+        closures: data.overrides.closures || {},
+        edits: data.overrides.edits || {},
+        customHolidays: data.overrides.customHolidays || {},
+        proposals: data.overrides.proposals || {},
+      });
+    }
     return data;
   }
 
-  async function runProtectedInline(title, payload, onSuccess) {
+  async function runProtectedInline(title, payload, onSuccess, endpoint = '/api/overrides') {
     if (sessionPin) {
       try {
-        await postOverride(payload, sessionPin);
+        await postOverride(payload, sessionPin, endpoint);
         if (onSuccess) onSuccess();
         return;
       } catch (e) {
@@ -222,7 +272,7 @@ export default function Home() {
     }
     setPinInput('');
     setPinError('');
-    setPinPrompt({ title, payload, onSuccess });
+    setPinPrompt({ title, payload, endpoint, onSuccess });
   }
 
   async function submitPinPrompt() {
@@ -235,7 +285,7 @@ export default function Home() {
     setSaving(true);
     setPinError('');
     try {
-      await postOverride(pinPrompt.payload, trimmed);
+      await postOverride(pinPrompt.payload, trimmed, pinPrompt.endpoint || '/api/overrides');
       const cb = pinPrompt.onSuccess;
       setPinPrompt(null);
       if (cb) cb();
@@ -243,6 +293,171 @@ export default function Home() {
       setPinError(e.message || 'Incorrect PIN.');
     }
     setSaving(false);
+  }
+
+  function getProposalUrl(id) {
+    if (typeof window !== 'undefined' && window.location && window.location.origin) {
+      return `${window.location.origin}/?proposal=${id}`;
+    }
+    return `https://parenting-schedule.vercel.app/?proposal=${id}`;
+  }
+
+  function buildOfwMessage(proposal) {
+    const url = getProposalUrl(proposal.id);
+    const lines = [
+      `Hi Madu,`,
+      ``,
+      `Here is the confirmation link for our proposed schedule update (${proposal.title}):`,
+      url,
+      ``,
+      ...proposal.changes.map(
+        c => `• ${formatFullDate(c.date)}: ${c.proposedSummary}${c.detail ? ` (${c.detail})` : ''}`
+      ),
+    ];
+    if (proposal.note) {
+      lines.push('', proposal.note);
+    }
+    lines.push('', 'Once you tap Confirm on that link, our shared calendar will update automatically.');
+    return lines.join('\n');
+  }
+
+  function copyText(text, key) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(() => {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(prev => (prev === key ? '' : prev)), 2500);
+      }).catch(() => {});
+    }
+  }
+
+  function openProposalModal(initialTab = 'new') {
+    setPropTab(initialTab);
+    setCreatedProposal(null);
+    setPinInput(sessionPin);
+    setPinError('');
+    setPropModalOpen(true);
+  }
+
+  function updatePropRow(idx, field, val) {
+    setPropRows(rows => rows.map((r, i) => (i === idx ? { ...r, [field]: val } : r)));
+  }
+
+  function addPropRow() {
+    setPropRows(rows => [...rows, { date: '', mode: 'dad', detail: '' }]);
+  }
+
+  function removePropRow(idx) {
+    setPropRows(rows => (rows.length > 1 ? rows.filter((_, i) => i !== idx) : rows));
+  }
+
+  async function createProposal() {
+    const title = propTitle.trim();
+    if (!title) {
+      setPinError('Please enter a short title for this swap.');
+      return;
+    }
+    const validRows = propRows.filter(r => r.date);
+    if (validRows.length === 0) {
+      setPinError('Please select at least one date.');
+      return;
+    }
+    const trimmedPin = pinInput.trim();
+    if (!trimmedPin) {
+      setPinError('Please enter the PIN to create a proposal.');
+      return;
+    }
+    setSaving(true);
+    setPinError('');
+    try {
+      const data = await postOverride(
+        {
+          action: 'create',
+          title,
+          note: propNote.trim(),
+          proposedBy: 'Ken (Dad)',
+          changes: validRows,
+        },
+        trimmedPin,
+        '/api/proposals'
+      );
+      setCreatedProposal(data.proposal);
+      setPropTitle('');
+      setPropNote('');
+      setPropRows([
+        { date: '', mode: 'dad', detail: '' },
+        { date: '', mode: 'mom', detail: '' },
+      ]);
+    } catch (e) {
+      setPinError(e.message || 'Failed to create proposal.');
+    }
+    setSaving(false);
+  }
+
+  function cancelProposal(proposal) {
+    runProtectedInline(
+      `Cancel pending proposal "${proposal.title}"`,
+      { action: 'cancel', id: proposal.id },
+      () => {
+        if (activeProposal && activeProposal.id === proposal.id) {
+          setActiveProposal(prev => (prev ? { ...prev, status: 'cancelled' } : null));
+        }
+      },
+      '/api/proposals'
+    );
+  }
+
+  async function respondToProposal(decision) {
+    if (!activeProposal) return;
+    setResponding(true);
+    setActiveProposalError('');
+    try {
+      const res = await fetch('/api/proposals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'respond',
+          id: activeProposal.id,
+          decision,
+          respondedBy: 'Madu (Mom)',
+          responseNote: respondNote.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.proposal) setActiveProposal(data.proposal);
+        setActiveProposalError(data.error || 'Could not submit response.');
+      } else {
+        setActiveProposal(data.proposal);
+        setRespondNote('');
+        if (data.overrides) {
+          setOverrides({
+            closures: data.overrides.closures || {},
+            edits: data.overrides.edits || {},
+            customHolidays: data.overrides.customHolidays || {},
+            proposals: data.overrides.proposals || {},
+          });
+        }
+        if (decision === 'confirm' && data.proposal.changes && data.proposal.changes[0]) {
+          ensureDateVisible(data.proposal.changes[0].date);
+        }
+      }
+    } catch (e) {
+      setActiveProposalError('Network error. Please try again.');
+    }
+    setResponding(false);
+  }
+
+  function closeConfirmModal() {
+    setActiveProposal(null);
+    setActiveProposalError('');
+    setRespondNote('');
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('proposal')) {
+        url.searchParams.delete('proposal');
+        window.history.replaceState({}, '', url.pathname + url.search);
+      }
+    } catch (e) {}
   }
 
   async function saveDayOverride() {
@@ -503,6 +718,17 @@ export default function Home() {
         : overrides.closures[editDate])
     : null;
 
+  const proposalsList = useMemo(() => {
+    return Object.values(overrides.proposals || {}).sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+  }, [overrides.proposals]);
+
+  const pendingProposals = useMemo(
+    () => proposalsList.filter(p => p.status === 'pending'),
+    [proposalsList]
+  );
+
   return (
     <>
       <Head>
@@ -547,6 +773,9 @@ export default function Home() {
             </select>
           </div>
           <div style={{display:'flex', gap:6, flexWrap:'wrap', justifyContent:'flex-end'}}>
+            <button style={styles.propBtn} onClick={() => openProposalModal('new')}>
+              🔒 Propose Swap
+            </button>
             <button style={styles.hdBtn} onClick={() => openHoliDiwaliModal(Math.max(2027, currentYM.yr), 'holi')}>
               🔒 Holi / Diwali
             </button>
@@ -555,6 +784,16 @@ export default function Home() {
             </button>
           </div>
         </div>
+
+        {/* Pending Proposals Strip */}
+        {pendingProposals.length > 0 && (
+          <div style={styles.pendingBanner} onClick={() => openProposalModal('list')} role="button" tabIndex={0}>
+            <span>
+              🤝 {pendingProposals.length} Pending Swap {pendingProposals.length === 1 ? 'Proposal' : 'Proposals'} awaiting confirmation
+            </span>
+            <span style={{fontSize:11, textDecoration:'underline'}}>Manage / Copy Link</span>
+          </div>
+        )}
 
         {/* Global Change Alert Banner — makes ANY edit/closure immediately obvious */}
         {allChanges.length > 0 && (
@@ -1089,6 +1328,411 @@ export default function Home() {
           </div>
         )}
 
+        {/* Propose Swap / Manage Proposals Modal */}
+        {propModalOpen && (
+          <div style={styles.overlay} onClick={e => { if (e.target === e.currentTarget) setPropModalOpen(false); }}>
+            <div style={styles.modal}>
+              <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:10}}>
+                <h3 style={{fontSize:16, margin:0, color:'#222'}}>🤝 Propose Swap / Confirmation Link</h3>
+                <button onClick={() => setPropModalOpen(false)} style={{...styles.delBtn, color:'#555', fontSize:18}}>✕</button>
+              </div>
+
+              <div style={{display:'flex', gap:6, marginBottom:14}}>
+                <button
+                  type="button"
+                  onClick={() => { setPropTab('new'); setCreatedProposal(null); setPinError(''); }}
+                  style={{
+                    ...styles.editorPill,
+                    background: propTab === 'new' ? PROP_COLOR : '#f3f3f3',
+                    color: propTab === 'new' ? 'white' : '#333',
+                    borderColor: propTab === 'new' ? PROP_COLOR : '#ccc',
+                  }}
+                >
+                  + New Proposal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setPropTab('list'); setPinError(''); }}
+                  style={{
+                    ...styles.editorPill,
+                    background: propTab === 'list' ? '#222' : '#f3f3f3',
+                    color: propTab === 'list' ? 'white' : '#333',
+                    borderColor: propTab === 'list' ? '#222' : '#ccc',
+                  }}
+                >
+                  Proposals ({proposalsList.length})
+                </button>
+              </div>
+
+              {propTab === 'new' && createdProposal && (
+                <div>
+                  <div style={styles.confirmSuccessBox}>
+                    <div style={{fontWeight:'bold', fontSize:13, marginBottom:4}}>✅ Confirmation Link Created!</div>
+                    <div style={{fontSize:11, lineHeight:1.4}}>
+                      Send this link to Madu via OFW or text. The calendar will <strong>stay unchanged</strong> until she taps <strong>Confirm</strong>, and then all dates update automatically.
+                    </div>
+                  </div>
+
+                  <div style={styles.linkBox}>{getProposalUrl(createdProposal.id)}</div>
+
+                  <div style={{display:'flex', gap:8, marginBottom:10}}>
+                    <button
+                      type="button"
+                      style={styles.propActionBtn}
+                      onClick={() => copyText(getProposalUrl(createdProposal.id), `link-${createdProposal.id}`)}
+                    >
+                      {copiedKey === `link-${createdProposal.id}` ? '✓ Link Copied!' : '📋 Copy Link'}
+                    </button>
+                    <button
+                      type="button"
+                      style={{...styles.propActionBtn, background:'#222'}}
+                      onClick={() => copyText(buildOfwMessage(createdProposal), `msg-${createdProposal.id}`)}
+                    >
+                      {copiedKey === `msg-${createdProposal.id}` ? '✓ Message Copied!' : '📋 Copy OFW Msg'}
+                    </button>
+                  </div>
+
+                  <div style={{display:'flex', gap:8}}>
+                    <button
+                      type="button"
+                      style={styles.cancelBtn}
+                      onClick={() => { setPropModalOpen(false); setActiveProposal(createdProposal); }}
+                    >
+                      Preview Screen
+                    </button>
+                    <button
+                      type="button"
+                      style={styles.cancelBtn}
+                      onClick={() => setPropModalOpen(false)}
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {propTab === 'new' && !createdProposal && (
+                <div>
+                  <p style={{fontSize:11, color:'#555', margin:'0 0 10px', lineHeight:1.4}}>
+                    Build an all-or-nothing swap package. Nothing changes on the calendar until Madu opens your link and clicks <strong>Confirm</strong>.
+                  </p>
+
+                  <label style={styles.label}>Proposal Title</label>
+                  <input
+                    type="text"
+                    value={propTitle}
+                    onChange={e => setPropTitle(e.target.value)}
+                    placeholder="e.g. Christmas / NYE 1-for-1 Swap"
+                    style={styles.input}
+                  />
+
+                  <label style={styles.label}>Dates Included</label>
+                  {propRows.map((row, idx) => {
+                    let defSummary = '';
+                    if (row.date) {
+                      const [y, m, d] = row.date.split('-').map(Number);
+                      if (y && m && d) {
+                        const info = getDecreeDayInfo(y, m, d, overrides.customHolidays);
+                        if (info) defSummary = info.summary;
+                      }
+                    }
+                    return (
+                      <div key={idx} style={styles.propRowCard}>
+                        <div style={{display:'flex', gap:6, alignItems:'center', marginBottom:6}}>
+                          <input
+                            type="date"
+                            value={row.date}
+                            onChange={e => updatePropRow(idx, 'date', e.target.value)}
+                            style={{...styles.input, marginBottom:0, flex:1, padding:'7px 8px', fontSize:12}}
+                          />
+                          <select
+                            value={row.mode}
+                            onChange={e => updatePropRow(idx, 'mode', e.target.value)}
+                            style={{...styles.input, marginBottom:0, flex:1.3, padding:'7px 8px', fontSize:12}}
+                          >
+                            <option value="dad">Dad full day</option>
+                            <option value="mom">Mom full day</option>
+                            <option value="dad-mom">Dad drops / Mom picks up</option>
+                            <option value="mom-dad">Mom drops / Dad picks up</option>
+                          </select>
+                          {propRows.length > 1 && (
+                            <button type="button" onClick={() => removePropRow(idx)} style={styles.delBtn} title="Remove row">✕</button>
+                          )}
+                        </div>
+                        {defSummary && (
+                          <div style={{fontSize:10, color:'#666', marginBottom:5}}>
+                            Current default: <strong>{defSummary}</strong>
+                          </div>
+                        )}
+                        <input
+                          type="text"
+                          value={row.detail}
+                          onChange={e => updatePropRow(idx, 'detail', e.target.value)}
+                          placeholder="Optional time/detail (e.g. Return at 5:00 PM)"
+                          style={{...styles.input, marginBottom:0, padding:'6px 8px', fontSize:11}}
+                        />
+                      </div>
+                    );
+                  })}
+
+                  <button type="button" onClick={addPropRow} style={{...styles.rangeBtn, width:'100%', marginBottom:12, padding:'7px 10px', fontSize:11}}>
+                    + Add Another Date
+                  </button>
+
+                  <label style={styles.label}>Overall Note (optional)</label>
+                  <input
+                    type="text"
+                    value={propNote}
+                    onChange={e => setPropNote(e.target.value)}
+                    placeholder="e.g. All non-daycare exchanges at Market 32, Bristol"
+                    style={styles.input}
+                  />
+
+                  <label style={styles.label}>🔒 PIN (required to create proposal)</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    value={pinInput}
+                    onChange={e => { setPinInput(e.target.value); setPinError(''); }}
+                    placeholder="Enter PIN"
+                    style={styles.input}
+                  />
+
+                  {pinError && <div style={styles.pinErrorBox}>{pinError}</div>}
+
+                  <div style={{display:'flex', gap:8, marginTop:4}}>
+                    <button style={styles.cancelBtn} onClick={() => setPropModalOpen(false)}>Cancel</button>
+                    <button style={{...styles.saveEditBtn, background: PROP_COLOR}} onClick={createProposal} disabled={saving}>
+                      {saving ? 'Creating...' : 'Create Confirmation Link'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {propTab === 'list' && (
+                <div>
+                  {proposalsList.length === 0 ? (
+                    <div style={{fontSize:12, color:'#666', textAlign:'center', padding:'20px 0'}}>
+                      No swap proposals yet. Tap <strong>+ New Proposal</strong> to create a confirmation link.
+                    </div>
+                  ) : (
+                    proposalsList.map(p => {
+                      const statusStyles = {
+                        pending: { bg:'#dbeafe', color:'#1e40af', label:'⏳ Pending' },
+                        confirmed: { bg:'#dcfce7', color:'#166534', label:'✅ Confirmed' },
+                        declined: { bg:'#fee2e2', color:'#991b1b', label:'✕ Declined' },
+                        cancelled: { bg:'#e5e7eb', color:'#4b5563', label:'Cancelled' },
+                      }[p.status] || { bg:'#eee', color:'#333', label: p.status };
+
+                      return (
+                        <div key={p.id} style={styles.propHistoryCard}>
+                          <div style={{display:'flex', justifyContent:'space-between', alignItems:'flex-start', gap:8, marginBottom:4}}>
+                            <strong style={{fontSize:13, color:'#222'}}>{p.title}</strong>
+                            <span style={{background:statusStyles.bg, color:statusStyles.color, fontSize:10, fontWeight:'bold', padding:'2px 7px', borderRadius:5, flexShrink:0}}>
+                              {statusStyles.label}
+                            </span>
+                          </div>
+                          <div style={{fontSize:10, color:'#666', marginBottom:6}}>
+                            Created {formatTimestamp(p.createdAt)} · {p.changes.length} {p.changes.length === 1 ? 'date' : 'dates'}
+                            {p.respondedAt ? ` · ${p.status} ${formatTimestamp(p.respondedAt)}` : ''}
+                          </div>
+                          <div style={{fontSize:11, color:'#333', marginBottom:8}}>
+                            {p.changes.map(c => (
+                              <div key={c.date} style={{marginBottom:2}}>
+                                <strong>{formatKeyDate(c.date)}:</strong> {c.proposedSummary}
+                                {c.detail ? ` — ${c.detail}` : ''}
+                              </div>
+                            ))}
+                          </div>
+                          <div style={{display:'flex', gap:6, flexWrap:'wrap'}}>
+                            <button
+                              type="button"
+                              style={styles.smallGrayBtn}
+                              onClick={() => copyText(getProposalUrl(p.id), `hlink-${p.id}`)}
+                            >
+                              {copiedKey === `hlink-${p.id}` ? '✓ Copied!' : '📋 Copy Link'}
+                            </button>
+                            <button
+                              type="button"
+                              style={styles.smallGrayBtn}
+                              onClick={() => copyText(buildOfwMessage(p), `hmsg-${p.id}`)}
+                            >
+                              {copiedKey === `hmsg-${p.id}` ? '✓ Copied!' : '📋 Copy OFW Msg'}
+                            </button>
+                            <button
+                              type="button"
+                              style={styles.smallGrayBtn}
+                              onClick={() => { setPropModalOpen(false); setActiveProposal(p); }}
+                            >
+                              Open
+                            </button>
+                            {p.status === 'pending' && (
+                              <button
+                                type="button"
+                                style={{...styles.smallGrayBtn, borderColor:'#ef4444', color:'#b91c1c'}}
+                                onClick={() => cancelProposal(p)}
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 1-Tap Confirmation Card Modal (opened via ?proposal=<id> link) */}
+        {(activeProposal || activeProposalError) && (
+          <div style={styles.overlay} onClick={e => { if (e.target === e.currentTarget) closeConfirmModal(); }}>
+            <div style={styles.modal}>
+              {!activeProposal ? (
+                <div>
+                  <h3 style={{fontSize:16, margin:'0 0 8px', color:'#222'}}>Schedule Proposal</h3>
+                  <div style={styles.pinErrorBox}>{activeProposalError}</div>
+                  <button style={{...styles.cancelBtn, width:'100%'}} onClick={closeConfirmModal}>
+                    View Calendar
+                  </button>
+                </div>
+              ) : (
+                <div>
+                  <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, marginBottom:8}}>
+                    <h3 style={{fontSize:16, margin:0, color:'#222'}}>🤝 Schedule Swap Proposal</h3>
+                    <span
+                      style={{
+                        fontSize:10,
+                        fontWeight:'bold',
+                        padding:'3px 8px',
+                        borderRadius:5,
+                        background:
+                          activeProposal.status === 'confirmed' ? '#dcfce7' :
+                          activeProposal.status === 'declined' ? '#fee2e2' :
+                          activeProposal.status === 'cancelled' ? '#e5e7eb' : '#dbeafe',
+                        color:
+                          activeProposal.status === 'confirmed' ? '#166534' :
+                          activeProposal.status === 'declined' ? '#991b1b' :
+                          activeProposal.status === 'cancelled' ? '#4b5563' : '#1e40af',
+                      }}
+                    >
+                      {activeProposal.status === 'pending' ? '⏳ Awaiting Confirmation' :
+                       activeProposal.status === 'confirmed' ? '✅ Confirmed' :
+                       activeProposal.status === 'declined' ? '✕ Declined' : 'Cancelled'}
+                    </span>
+                  </div>
+
+                  <div style={{fontSize:14, fontWeight:'bold', color:'#222', marginBottom:4}}>
+                    {activeProposal.title}
+                  </div>
+                  <div style={{fontSize:11, color:'#666', marginBottom:10}}>
+                    Proposed by <strong>{activeProposal.proposedBy}</strong> · {formatTimestamp(activeProposal.createdAt)}
+                  </div>
+
+                  {activeProposal.note && (
+                    <div style={{...styles.defaultBox, fontSize:12, color:'#333'}}>
+                      {activeProposal.note}
+                    </div>
+                  )}
+
+                  <div style={{marginBottom:12}}>
+                    {activeProposal.changes.map(c => (
+                      <div key={c.date} style={styles.confirmRow}>
+                        <div style={{fontWeight:'bold', fontSize:12, color:'#222', marginBottom:2}}>
+                          {formatFullDate(c.date)}
+                        </div>
+                        <div style={{fontSize:11, color:'#444'}}>
+                          <span>Current: <em>{c.originalSummary || 'Regular'}</em></span>
+                          {' → '}
+                          <strong style={{color:'#047857'}}>New: {c.proposedSummary}</strong>
+                        </div>
+                        {c.detail && (
+                          <div style={{fontSize:11, color:'#555', marginTop:2}}>{c.detail}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {activeProposalError && <div style={styles.pinErrorBox}>{activeProposalError}</div>}
+
+                  {activeProposal.status === 'pending' ? (
+                    <div>
+                      <label style={styles.label}>Optional Note</label>
+                      <input
+                        type="text"
+                        value={respondNote}
+                        onChange={e => setRespondNote(e.target.value)}
+                        placeholder="e.g. Confirmed, works for me"
+                        style={styles.input}
+                      />
+                      <div style={{display:'flex', gap:8, marginBottom:8}}>
+                        <button
+                          type="button"
+                          style={styles.declineBtn}
+                          onClick={() => respondToProposal('decline')}
+                          disabled={responding}
+                        >
+                          ✕ Decline
+                        </button>
+                        <button
+                          type="button"
+                          style={styles.confirmBigBtn}
+                          onClick={() => respondToProposal('confirm')}
+                          disabled={responding}
+                        >
+                          {responding ? 'Updating...' : '✅ Confirm & Update Calendar'}
+                        </button>
+                      </div>
+                      <button type="button" style={{...styles.cancelBtn, width:'100%', fontSize:12}} onClick={closeConfirmModal}>
+                        Close / View Calendar Without Responding
+                      </button>
+                    </div>
+                  ) : (
+                    <div>
+                      <div
+                        style={{
+                          ...styles.confirmSuccessBox,
+                          background: activeProposal.status === 'confirmed' ? '#ecfdf5' : '#f3f4f6',
+                          borderColor: activeProposal.status === 'confirmed' ? '#10b981' : '#d1d5db',
+                          color: activeProposal.status === 'confirmed' ? '#065f46' : '#374151',
+                        }}
+                      >
+                        {activeProposal.status === 'confirmed' ? (
+                          <>
+                            <strong>✅ Confirmed by {activeProposal.respondedBy}</strong>
+                            {activeProposal.respondedAt ? ` on ${formatTimestamp(activeProposal.respondedAt)}` : ''}.
+                            <div style={{marginTop:3}}>
+                              The shared calendar has been updated automatically and all changed dates are marked <strong>EDITED</strong>.
+                            </div>
+                          </>
+                        ) : activeProposal.status === 'declined' ? (
+                          <>
+                            <strong>✕ Declined by {activeProposal.respondedBy}</strong>
+                            {activeProposal.respondedAt ? ` on ${formatTimestamp(activeProposal.respondedAt)}` : ''}. The calendar was not changed.
+                          </>
+                        ) : (
+                          <>This proposal was cancelled by Ken (Dad) and can no longer be applied.</>
+                        )}
+                        {activeProposal.responseNote && (
+                          <div style={{marginTop:4}}>Note: &ldquo;{activeProposal.responseNote}&rdquo;</div>
+                        )}
+                      </div>
+                      <button type="button" style={{...styles.saveEditBtn, background:'#222', width:'100%'}} onClick={closeConfirmModal}>
+                        View Calendar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Quick PIN Prompt Modal for inline Reset / Remove buttons */}
         {pinPrompt && (
           <div style={styles.overlay} onClick={e => { if (e.target === e.currentTarget) setPinPrompt(null); }}>
@@ -1287,8 +1931,19 @@ const styles = {
   yearLabel: { fontSize:12, fontWeight:'bold', color:'#444' },
   yearSelect: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'8px 10px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   rangeBtn: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'9px 16px', fontSize:12, fontWeight:'bold', cursor:'pointer', boxShadow:'0 1px 2px rgba(0,0,0,0.08)' },
+  propBtn: { background:PROP_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   hdBtn: { background:HOL_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   dcBtn: { background:DC_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  pendingBanner: { maxWidth:700, margin:'0 auto 10px', background:'#eff6ff', border:'1.5px solid #2563eb', borderRadius:8, padding:'9px 12px', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, fontSize:12, fontWeight:'bold', color:'#1e40af', cursor:'pointer' },
+  propRowCard: { background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:7, padding:'8px', marginBottom:8 },
+  propHistoryCard: { background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:8, padding:'10px 12px', marginBottom:10 },
+  smallGrayBtn: { background:'white', border:'1px solid #ccc', color:'#333', borderRadius:5, padding:'4px 8px', fontSize:11, fontWeight:'bold', cursor:'pointer' },
+  linkBox: { background:'#f3f4f6', border:'1px solid #d1d5db', borderRadius:6, padding:'8px 10px', fontSize:11, fontFamily:'monospace', wordBreak:'break-all', color:'#111', marginBottom:10 },
+  propActionBtn: { flex:1, padding:'10px', background:PROP_COLOR, color:'white', border:'none', borderRadius:6, fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  confirmSuccessBox: { background:'#ecfdf5', border:'1.5px solid #10b981', borderRadius:8, padding:'10px 12px', fontSize:12, color:'#065f46', marginBottom:12, lineHeight:1.4 },
+  confirmRow: { background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:7, padding:'8px 10px', marginBottom:6 },
+  confirmBigBtn: { flex:2, padding:'12px 10px', background:PROP_COLOR, color:'white', border:'none', borderRadius:7, fontSize:13, fontWeight:'bold', cursor:'pointer' },
+  declineBtn: { flex:1, padding:'12px 10px', background:'#fee2e2', color:'#b91c1c', border:'none', borderRadius:7, fontSize:13, fontWeight:'bold', cursor:'pointer' },
   alertBanner: { maxWidth:700, margin:'0 auto 12px', background:'#fff4e5', border:'1.5px solid #d97706', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 3px rgba(217,119,6,0.18)' },
   alertHeader: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'8px 12px', background:'#fde6c4', color:'#9a3412', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   alertList: { padding:'6px 10px' },
