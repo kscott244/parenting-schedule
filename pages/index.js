@@ -46,14 +46,16 @@ export default function Home() {
   const [pinError, setPinError] = useState('');
   const [pinPrompt, setPinPrompt] = useState(null); // { title, payload, endpoint, onSuccess }
 
-  // Day edit / closure modal state
+  // Day edit / closure / request modal state
   const [dayModalOpen, setDayModalOpen] = useState(false);
+  const [dayModalMode, setDayModalMode] = useState('request'); // 'request' (no PIN, pending approval) | 'admin' (PIN required)
   const [editDate, setEditDate] = useState('');
   const [editBy, setEditBy] = useState('Ken (Dad)');
   const [editMode, setEditMode] = useState('keep');
   const [editClosed, setEditClosed] = useState(false);
   const [editClosedNote, setEditClosedNote] = useState('');
   const [editNote, setEditNote] = useState('');
+  const [reqSubmitted, setReqSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Holi / Diwali modal state
@@ -166,14 +168,17 @@ export default function Home() {
     }
   }
 
-  function openDayModal(iso = '') {
+  function openDayModal(iso = '', forcedMode = null) {
     const targetIso = iso || '';
+    const initialMode = forcedMode || (sessionPin ? 'admin' : 'request');
+    setDayModalMode(initialMode);
+    setReqSubmitted(false);
     setEditDate(targetIso);
-    setEditBy(lastEditor);
+    setEditBy('Ken (Dad)');
     setPinInput(sessionPin);
     setPinError('');
 
-    if (targetIso) {
+    if (targetIso && initialMode === 'admin') {
       const existingEdit = overrides.edits[targetIso];
       const rawClosure = overrides.closures[targetIso];
       const existingClosure = rawClosure
@@ -184,12 +189,71 @@ export default function Home() {
       setEditClosed(!!existingClosure);
       setEditClosedNote(existingClosure ? existingClosure.note || '' : '');
     } else {
-      setEditMode('keep');
+      setEditMode(initialMode === 'request' ? 'dad-mom' : 'keep');
       setEditNote('');
       setEditClosed(false);
       setEditClosedNote('');
     }
     setDayModalOpen(true);
+  }
+
+  function switchDayModalMode(nextMode) {
+    setDayModalMode(nextMode);
+    setReqSubmitted(false);
+    setPinError('');
+    if (nextMode === 'admin' && editDate) {
+      const existingEdit = overrides.edits[editDate];
+      const rawClosure = overrides.closures[editDate];
+      const existingClosure = rawClosure
+        ? (typeof rawClosure === 'string' ? { note: rawClosure } : rawClosure)
+        : null;
+      setEditMode(existingEdit ? existingEdit.mode : 'keep');
+      setEditNote(existingEdit ? existingEdit.note || '' : '');
+      setEditClosed(!!existingClosure);
+      setEditClosedNote(existingClosure ? existingClosure.note || '' : '');
+    } else if (nextMode === 'request') {
+      setEditMode('dad-mom');
+      setEditNote('');
+    }
+  }
+
+  async function submitMomRequest() {
+    if (!editDate) {
+      setPinError('Please select a date.');
+      return;
+    }
+    if (!editMode || editMode === 'keep') {
+      setPinError('Please select the schedule change you are requesting.');
+      return;
+    }
+    setSaving(true);
+    setPinError('');
+    try {
+      const res = await fetch('/api/proposals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'request',
+          title: `Change Request (${formatKeyDate(editDate)})`,
+          note: editNote.trim(),
+          changes: [{ date: editDate, mode: editMode, detail: editNote.trim() }],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not submit request.');
+      if (data.overrides) {
+        setOverrides({
+          closures: data.overrides.closures || {},
+          edits: data.overrides.edits || {},
+          customHolidays: data.overrides.customHolidays || {},
+          proposals: data.overrides.proposals || {},
+        });
+      }
+      setReqSubmitted(true);
+    } catch (e) {
+      setPinError(e.message || 'Could not submit request.');
+    }
+    setSaving(false);
   }
 
   function handleModalDateChange(newIso) {
@@ -408,6 +472,12 @@ export default function Home() {
 
   async function respondToProposal(decision) {
     if (!activeProposal) return;
+    const isMomReq = activeProposal.direction === 'mom_to_dad';
+    const trimmedPin = pinInput.trim();
+    if (isMomReq && !trimmedPin) {
+      setActiveProposalError('Admin PIN is required to approve or decline this request.');
+      return;
+    }
     setResponding(true);
     setActiveProposalError('');
     try {
@@ -418,8 +488,9 @@ export default function Home() {
           action: 'respond',
           id: activeProposal.id,
           decision,
-          respondedBy: 'Madu (Mom)',
+          respondedBy: isMomReq ? 'Ken (Dad)' : 'Madu (Mom)',
           responseNote: respondNote.trim(),
+          pin: isMomReq ? trimmedPin : undefined,
         }),
       });
       const data = await res.json();
@@ -427,6 +498,7 @@ export default function Home() {
         if (data.proposal) setActiveProposal(data.proposal);
         setActiveProposalError(data.error || 'Could not submit response.');
       } else {
+        if (isMomReq && trimmedPin) setSessionPin(trimmedPin);
         setActiveProposal(data.proposal);
         setRespondNote('');
         if (data.overrides) {
@@ -445,6 +517,20 @@ export default function Home() {
       setActiveProposalError('Network error. Please try again.');
     }
     setResponding(false);
+  }
+
+  function reviewMomRequestInline(proposal, decision) {
+    const verb = decision === 'confirm' ? 'Approve & Apply' : 'Decline';
+    runProtectedInline(
+      `${verb}: "${proposal.title}"`,
+      { action: 'respond', id: proposal.id, decision, respondedBy: 'Ken (Dad)' },
+      () => {
+        if (decision === 'confirm' && proposal.changes && proposal.changes[0]) {
+          ensureDateVisible(proposal.changes[0].date);
+        }
+      },
+      '/api/proposals'
+    );
   }
 
   function closeConfirmModal() {
@@ -724,8 +810,13 @@ export default function Home() {
     );
   }, [overrides.proposals]);
 
-  const pendingProposals = useMemo(
-    () => proposalsList.filter(p => p.status === 'pending'),
+  const pendingMomRequests = useMemo(
+    () => proposalsList.filter(p => p.status === 'pending' && p.direction === 'mom_to_dad'),
+    [proposalsList]
+  );
+
+  const pendingDadProposals = useMemo(
+    () => proposalsList.filter(p => p.status === 'pending' && p.direction !== 'mom_to_dad'),
     [proposalsList]
   );
 
@@ -739,7 +830,7 @@ export default function Home() {
       <div style={styles.page}>
         <h1 style={styles.h1}>Parenting Schedule</h1>
         <p style={styles.subtitle}>
-          Left = Drop-off · Right = Pickup · Non-daycare exchanges at Market 32, Bristol · Tap any date to edit
+          Left = Drop-off · Right = Pickup · Non-daycare exchanges at Market 32, Bristol · Tap any date to request a change
         </p>
 
         {/* Legend */}
@@ -773,23 +864,76 @@ export default function Home() {
             </select>
           </div>
           <div style={{display:'flex', gap:6, flexWrap:'wrap', justifyContent:'flex-end'}}>
+            <button style={styles.reqBtn} onClick={() => openDayModal('', 'request')}>
+              📩 Request Change
+            </button>
             <button style={styles.propBtn} onClick={() => openProposalModal('new')}>
               🔒 Propose Swap
             </button>
             <button style={styles.hdBtn} onClick={() => openHoliDiwaliModal(Math.max(2027, currentYM.yr), 'holi')}>
               🔒 Holi / Diwali
             </button>
-            <button style={styles.dcBtn} onClick={() => openDayModal('')}>
-              🔒 Edit Date / Closed
+            <button style={styles.dcBtn} onClick={() => openDayModal('', 'admin')}>
+              🔒 Admin Edit
             </button>
           </div>
         </div>
 
-        {/* Pending Proposals Strip */}
-        {pendingProposals.length > 0 && (
+        {/* Separate Pending Requests from Madu — NOT applied to calendar until Ken approves with PIN */}
+        {pendingMomRequests.length > 0 && (
+          <div style={styles.momReqBanner}>
+            <div style={styles.momReqHeader}>
+              <span>
+                📩 {pendingMomRequests.length} Pending {pendingMomRequests.length === 1 ? 'Request' : 'Requests'} from Madu (Not on Calendar Yet — Awaiting Ken&apos;s Approval)
+              </span>
+            </div>
+            <div style={{padding:'8px 10px'}}>
+              {pendingMomRequests.map(req => (
+                <div key={req.id} style={styles.momReqCard}>
+                  <div style={{fontSize:12, fontWeight:'bold', color:'#1e3a8a', marginBottom:3}}>
+                    {req.title}
+                    <span style={{fontWeight:'normal', fontSize:10, color:'#555', marginLeft:6}}>
+                      {formatTimestamp(req.createdAt)}
+                    </span>
+                  </div>
+                  {req.changes.map(c => (
+                    <div key={c.date} style={{fontSize:11, color:'#222', marginBottom:3}}>
+                      <strong>{formatFullDate(c.date)}:</strong>{' '}
+                      <span>Current: <em>{c.originalSummary}</em></span> →{' '}
+                      <strong style={{color:'#1d4ed8'}}>Requested: {c.proposedSummary}</strong>
+                      {c.detail ? ` ("${c.detail}")` : ''}
+                    </div>
+                  ))}
+                  {req.note && (!req.changes[0] || req.note !== req.changes[0].detail) && (
+                    <div style={{fontSize:11, color:'#444', marginBottom:6}}>Note: &ldquo;{req.note}&rdquo;</div>
+                  )}
+                  <div style={{display:'flex', gap:6, marginTop:6, flexWrap:'wrap'}}>
+                    <button
+                      type="button"
+                      style={{...styles.smallGrayBtn, background:PROP_COLOR, color:'white', borderColor:PROP_COLOR}}
+                      onClick={() => reviewMomRequestInline(req, 'confirm')}
+                    >
+                      🔒 Approve &amp; Apply
+                    </button>
+                    <button
+                      type="button"
+                      style={{...styles.smallGrayBtn, background:'#fee2e2', color:'#b91c1c', borderColor:'#ef4444'}}
+                      onClick={() => reviewMomRequestInline(req, 'decline')}
+                    >
+                      🔒 Decline
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Pending Proposals from Ken Strip */}
+        {pendingDadProposals.length > 0 && (
           <div style={styles.pendingBanner} onClick={() => openProposalModal('list')} role="button" tabIndex={0}>
             <span>
-              🤝 {pendingProposals.length} Pending Swap {pendingProposals.length === 1 ? 'Proposal' : 'Proposals'} awaiting confirmation
+              🤝 {pendingDadProposals.length} Pending Swap {pendingDadProposals.length === 1 ? 'Proposal' : 'Proposals'} awaiting Madu&apos;s confirmation
             </span>
             <span style={{fontSize:11, textDecoration:'underline'}}>Manage / Copy Link</span>
           </div>
@@ -1060,145 +1204,227 @@ export default function Home() {
           </button>
         </div>
 
-        {/* Day Editor / Closure Modal */}
+        {/* Day Request / Admin Editor Modal */}
         {dayModalOpen && (
           <div style={styles.overlay} onClick={e => { if (e.target === e.currentTarget) setDayModalOpen(false); }}>
             <div style={styles.modal}>
-              <h3 style={{fontSize:16, margin:'0 0 12px', color:'#222'}}>✏️ Edit Date / Daycare Closed</h3>
-
-              <label style={styles.label}>Date</label>
-              <input
-                type="date"
-                value={editDate}
-                onChange={e => handleModalDateChange(e.target.value)}
-                style={styles.input}
-              />
-
-              {modalDecreeInfo && (
-                <div style={styles.defaultBox}>
-                  <div style={{fontSize:11, fontWeight:'bold', color:'#444', marginBottom:2}}>
-                    Decree Default ({formatFullDate(editDate)}):
-                  </div>
-                  <div style={{fontSize:12, color:'#222'}}>
-                    <strong>{modalDecreeInfo.summary}</strong>
-                    {modalDecreeInfo.holiday ? ` · ${modalDecreeInfo.holiday.title}` : ''}
-                  </div>
-                  {modalDecreeInfo.holiday && (
-                    <div style={{fontSize:11, color:'#555', marginTop:2}}>{modalDecreeInfo.holiday.detail}</div>
-                  )}
-                </div>
-              )}
-
-              {(modalExistingEdit || modalExistingClosure) && (
-                <div style={styles.existingAuditBox}>
-                  {modalExistingEdit && (
-                    <div>
-                      ✎ Currently edited by <strong>{modalExistingEdit.by || 'Parent'}</strong>
-                      {modalExistingEdit.at ? ` (${formatTimestamp(modalExistingEdit.at)})` : ''}
-                    </div>
-                  )}
-                  {modalExistingClosure && (
-                    <div>
-                      🚫 Daycare marked closed by <strong>{modalExistingClosure.by || 'Parent'}</strong>
-                      {modalExistingClosure.at ? ` (${formatTimestamp(modalExistingClosure.at)})` : ''}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <label style={styles.label}>Who is making this change?</label>
-              <div style={{display:'flex', gap:8, marginBottom:12}}>
-                {EDITORS.map(name => (
-                  <button
-                    key={name}
-                    type="button"
-                    onClick={() => setEditBy(name)}
-                    style={{
-                      ...styles.editorPill,
-                      background: editBy === name ? '#222' : '#f3f3f3',
-                      color: editBy === name ? 'white' : '#333',
-                      borderColor: editBy === name ? '#222' : '#ccc',
-                    }}
-                  >
-                    {name}
-                  </button>
-                ))}
-              </div>
-
-              <label style={styles.label}>Schedule Override</label>
-              <select
-                value={editMode}
-                onChange={e => setEditMode(e.target.value)}
-                style={styles.input}
-              >
-                <option value="keep">Keep decree schedule (no parent change)</option>
-                <option value="dad">Dad full day</option>
-                <option value="mom">Mom full day</option>
-                <option value="dad-mom">Dad drops / Mom picks up</option>
-                <option value="mom-dad">Mom drops / Dad picks up</option>
-              </select>
-
-              <label style={styles.checkboxRow}>
-                <input
-                  type="checkbox"
-                  checked={editClosed}
-                  onChange={e => setEditClosed(e.target.checked)}
-                />
-                <span>🚫 Mark Daycare / School Closed on this date</span>
-              </label>
-
-              {editClosed && (
-                <>
-                  <label style={styles.label}>Closure Reason (optional)</label>
-                  <input
-                    type="text"
-                    value={editClosedNote}
-                    onChange={e => setEditClosedNote(e.target.value)}
-                    placeholder="e.g. Staff Training Day / Holiday Closed"
-                    style={styles.input}
-                  />
-                </>
-              )}
-
-              <label style={styles.label}>Edit Note / Reason (optional)</label>
-              <input
-                type="text"
-                value={editNote}
-                onChange={e => setEditNote(e.target.value)}
-                placeholder="e.g. Swapped per OFW message"
-                style={styles.input}
-              />
-
-              <label style={styles.label}>🔒 PIN (required to save or reset)</label>
-              <input
-                type="password"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                autoComplete="off"
-                autoCorrect="off"
-                value={pinInput}
-                onChange={e => { setPinInput(e.target.value); setPinError(''); }}
-                placeholder="Enter PIN"
-                style={styles.input}
-              />
-
-              {pinError && <div style={styles.pinErrorBox}>{pinError}</div>}
-
-              <div style={{display:'flex', gap:8, marginTop:4}}>
-                <button style={styles.cancelBtn} onClick={() => setDayModalOpen(false)}>Cancel</button>
-                {(modalExistingEdit || modalExistingClosure) && (
-                  <button
-                    style={styles.resetModalBtn}
-                    onClick={() => resetDayOverride(editDate, true)}
-                    disabled={saving}
-                  >
-                    Reset Default
-                  </button>
-                )}
-                <button style={styles.saveEditBtn} onClick={saveDayOverride} disabled={saving}>
-                  {saving ? 'Saving...' : 'Save Change'}
+              <div style={{display:'flex', gap:6, marginBottom:14}}>
+                <button
+                  type="button"
+                  onClick={() => switchDayModalMode('request')}
+                  style={{
+                    ...styles.editorPill,
+                    background: dayModalMode === 'request' ? '#2563eb' : '#f3f3f3',
+                    color: dayModalMode === 'request' ? 'white' : '#333',
+                    borderColor: dayModalMode === 'request' ? '#2563eb' : '#ccc',
+                  }}
+                >
+                  📩 Request Change
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchDayModalMode('admin')}
+                  style={{
+                    ...styles.editorPill,
+                    background: dayModalMode === 'admin' ? '#222' : '#f3f3f3',
+                    color: dayModalMode === 'admin' ? 'white' : '#333',
+                    borderColor: dayModalMode === 'admin' ? '#222' : '#ccc',
+                  }}
+                >
+                  🔒 Admin Edit / Closed
                 </button>
               </div>
+
+              {dayModalMode === 'request' ? (
+                reqSubmitted ? (
+                  <div>
+                    <div style={styles.confirmSuccessBox}>
+                      <div style={{fontWeight:'bold', fontSize:13, marginBottom:4}}>📩 Request Sent for Approval!</div>
+                      <div style={{fontSize:12, lineHeight:1.4}}>
+                        Your request for <strong>{editDate ? formatFullDate(editDate) : ''}</strong> has been listed separately under <strong>Pending Requests</strong>. The calendar will <strong>not</strong> change until Ken reviews and approves it.
+                      </div>
+                    </div>
+                    <button style={{...styles.saveEditBtn, background:'#222', width:'100%'}} onClick={() => setDayModalOpen(false)}>
+                      Done
+                    </button>
+                  </div>
+                ) : (
+                  <div>
+                    <p style={{fontSize:11, color:'#555', margin:'0 0 10px', lineHeight:1.4}}>
+                      Request a change for a specific date. This sends a separate pending request to Ken — it <strong>does not</strong> edit the calendar until approved.
+                    </p>
+
+                    <label style={styles.label}>Date</label>
+                    <input
+                      type="date"
+                      value={editDate}
+                      onChange={e => setEditDate(e.target.value)}
+                      style={styles.input}
+                    />
+
+                    {modalDecreeInfo && (
+                      <div style={styles.defaultBox}>
+                        <div style={{fontSize:11, fontWeight:'bold', color:'#444', marginBottom:2}}>
+                          Current Schedule ({formatFullDate(editDate)}):
+                        </div>
+                        <div style={{fontSize:12, color:'#222'}}>
+                          <strong>{modalDecreeInfo.summary}</strong>
+                          {modalDecreeInfo.holiday ? ` · ${modalDecreeInfo.holiday.title}` : ''}
+                        </div>
+                      </div>
+                    )}
+
+                    <label style={styles.label}>Requested Schedule</label>
+                    <select
+                      value={editMode}
+                      onChange={e => setEditMode(e.target.value)}
+                      style={styles.input}
+                    >
+                      <option value="dad-mom">Dad drops / Mom picks up</option>
+                      <option value="mom">Mom full day</option>
+                      <option value="mom-dad">Mom drops / Dad picks up</option>
+                      <option value="dad">Dad full day</option>
+                    </select>
+
+                    <label style={styles.label}>Reason / Details (optional)</label>
+                    <input
+                      type="text"
+                      value={editNote}
+                      onChange={e => setEditNote(e.target.value)}
+                      placeholder="e.g. Would like to see the kids after school"
+                      style={styles.input}
+                    />
+
+                    {pinError && <div style={styles.pinErrorBox}>{pinError}</div>}
+
+                    <div style={{display:'flex', gap:8, marginTop:4}}>
+                      <button style={styles.cancelBtn} onClick={() => setDayModalOpen(false)}>Cancel</button>
+                      <button style={{...styles.saveEditBtn, background:'#2563eb'}} onClick={submitMomRequest} disabled={saving}>
+                        {saving ? 'Sending...' : '📩 Submit Request'}
+                      </button>
+                    </div>
+                  </div>
+                )
+              ) : (
+                <div>
+                  <h3 style={{fontSize:15, margin:'0 0 10px', color:'#222'}}>🔒 Admin Edit / Mark Daycare Closed</h3>
+
+                  <label style={styles.label}>Date</label>
+                  <input
+                    type="date"
+                    value={editDate}
+                    onChange={e => handleModalDateChange(e.target.value)}
+                    style={styles.input}
+                  />
+
+                  {modalDecreeInfo && (
+                    <div style={styles.defaultBox}>
+                      <div style={{fontSize:11, fontWeight:'bold', color:'#444', marginBottom:2}}>
+                        Decree Default ({formatFullDate(editDate)}):
+                      </div>
+                      <div style={{fontSize:12, color:'#222'}}>
+                        <strong>{modalDecreeInfo.summary}</strong>
+                        {modalDecreeInfo.holiday ? ` · ${modalDecreeInfo.holiday.title}` : ''}
+                      </div>
+                      {modalDecreeInfo.holiday && (
+                        <div style={{fontSize:11, color:'#555', marginTop:2}}>{modalDecreeInfo.holiday.detail}</div>
+                      )}
+                    </div>
+                  )}
+
+                  {(modalExistingEdit || modalExistingClosure) && (
+                    <div style={styles.existingAuditBox}>
+                      {modalExistingEdit && (
+                        <div>
+                          ✎ Currently edited by <strong>{modalExistingEdit.by || 'Parent'}</strong>
+                          {modalExistingEdit.at ? ` (${formatTimestamp(modalExistingEdit.at)})` : ''}
+                        </div>
+                      )}
+                      {modalExistingClosure && (
+                        <div>
+                          🚫 Daycare marked closed by <strong>{modalExistingClosure.by || 'Parent'}</strong>
+                          {modalExistingClosure.at ? ` (${formatTimestamp(modalExistingClosure.at)})` : ''}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <label style={styles.label}>Schedule Override</label>
+                  <select
+                    value={editMode}
+                    onChange={e => setEditMode(e.target.value)}
+                    style={styles.input}
+                  >
+                    <option value="keep">Keep decree schedule (no parent change)</option>
+                    <option value="dad">Dad full day</option>
+                    <option value="mom">Mom full day</option>
+                    <option value="dad-mom">Dad drops / Mom picks up</option>
+                    <option value="mom-dad">Mom drops / Dad picks up</option>
+                  </select>
+
+                  <label style={styles.checkboxRow}>
+                    <input
+                      type="checkbox"
+                      checked={editClosed}
+                      onChange={e => setEditClosed(e.target.checked)}
+                    />
+                    <span>🚫 Mark Daycare / School Closed on this date</span>
+                  </label>
+
+                  {editClosed && (
+                    <>
+                      <label style={styles.label}>Closure Reason (optional)</label>
+                      <input
+                        type="text"
+                        value={editClosedNote}
+                        onChange={e => setEditClosedNote(e.target.value)}
+                        placeholder="e.g. Staff Training Day / Holiday Closed"
+                        style={styles.input}
+                      />
+                    </>
+                  )}
+
+                  <label style={styles.label}>Edit Note / Reason (optional)</label>
+                  <input
+                    type="text"
+                    value={editNote}
+                    onChange={e => setEditNote(e.target.value)}
+                    placeholder="e.g. Agreed per OFW"
+                    style={styles.input}
+                  />
+
+                  <label style={styles.label}>🔒 Admin PIN (required to save or reset)</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    value={pinInput}
+                    onChange={e => { setPinInput(e.target.value); setPinError(''); }}
+                    placeholder="Enter PIN"
+                    style={styles.input}
+                  />
+
+                  {pinError && <div style={styles.pinErrorBox}>{pinError}</div>}
+
+                  <div style={{display:'flex', gap:8, marginTop:4}}>
+                    <button style={styles.cancelBtn} onClick={() => setDayModalOpen(false)}>Cancel</button>
+                    {(modalExistingEdit || modalExistingClosure) && (
+                      <button
+                        style={styles.resetModalBtn}
+                        onClick={() => resetDayOverride(editDate, true)}
+                        disabled={saving}
+                      >
+                        Reset Default
+                      </button>
+                    )}
+                    <button style={styles.saveEditBtn} onClick={saveDayOverride} disabled={saving}>
+                      {saving ? 'Saving...' : 'Save Change'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1662,7 +1888,27 @@ export default function Home() {
 
                   {activeProposal.status === 'pending' ? (
                     <div>
-                      <label style={styles.label}>Optional Note</label>
+                      {activeProposal.direction === 'mom_to_dad' && (
+                        <>
+                          <label style={styles.label}>🔒 Admin PIN (Ken only — required to approve/decline)</label>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            autoComplete="off"
+                            autoCorrect="off"
+                            value={pinInput}
+                            onChange={e => { setPinInput(e.target.value); setActiveProposalError(''); }}
+                            placeholder="Enter PIN"
+                            style={styles.input}
+                          />
+                        </>
+                      )}
+                      <label style={styles.label}>
+                        {activeProposal.direction === 'mom_to_dad'
+                          ? 'Optional Response Note'
+                          : 'Optional Note (saved on receipt only — use "Request Change" for separate dates)'}
+                      </label>
                       <input
                         type="text"
                         value={respondNote}
@@ -1677,7 +1923,7 @@ export default function Home() {
                           onClick={() => respondToProposal('decline')}
                           disabled={responding}
                         >
-                          ✕ Decline
+                          {activeProposal.direction === 'mom_to_dad' ? '🔒 Decline' : '✕ Decline'}
                         </button>
                         <button
                           type="button"
@@ -1685,7 +1931,11 @@ export default function Home() {
                           onClick={() => respondToProposal('confirm')}
                           disabled={responding}
                         >
-                          {responding ? 'Updating...' : '✅ Confirm & Update Calendar'}
+                          {responding
+                            ? 'Updating...'
+                            : activeProposal.direction === 'mom_to_dad'
+                              ? '🔒 Approve & Apply'
+                              : '✅ Confirm & Update Calendar'}
                         </button>
                       </div>
                       <button type="button" style={{...styles.cancelBtn, width:'100%', fontSize:12}} onClick={closeConfirmModal}>
@@ -1931,10 +2181,14 @@ const styles = {
   yearLabel: { fontSize:12, fontWeight:'bold', color:'#444' },
   yearSelect: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'8px 10px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   rangeBtn: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'9px 16px', fontSize:12, fontWeight:'bold', cursor:'pointer', boxShadow:'0 1px 2px rgba(0,0,0,0.08)' },
+  reqBtn: { background:'#2563eb', color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   propBtn: { background:PROP_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   hdBtn: { background:HOL_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   dcBtn: { background:DC_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
-  pendingBanner: { maxWidth:700, margin:'0 auto 10px', background:'#eff6ff', border:'1.5px solid #2563eb', borderRadius:8, padding:'9px 12px', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, fontSize:12, fontWeight:'bold', color:'#1e40af', cursor:'pointer' },
+  momReqBanner: { maxWidth:700, margin:'0 auto 12px', background:'#eff6ff', border:'1.5px solid #2563eb', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 3px rgba(37,99,235,0.18)' },
+  momReqHeader: { padding:'8px 12px', background:'#dbeafe', color:'#1e3a8a', fontSize:12, fontWeight:'bold' },
+  momReqCard: { background:'white', border:'1px solid #bfdbfe', borderRadius:7, padding:'9px 10px', marginBottom:6 },
+  pendingBanner: { maxWidth:700, margin:'0 auto 10px', background:'#ecfdf5', border:'1.5px solid #059669', borderRadius:8, padding:'9px 12px', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, fontSize:12, fontWeight:'bold', color:'#065f46', cursor:'pointer' },
   propRowCard: { background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:7, padding:'8px', marginBottom:8 },
   propHistoryCard: { background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:8, padding:'10px 12px', marginBottom:10 },
   smallGrayBtn: { background:'white', border:'1px solid #ccc', color:'#333', borderRadius:5, padding:'4px 8px', fontSize:11, fontWeight:'bold', cursor:'pointer' },

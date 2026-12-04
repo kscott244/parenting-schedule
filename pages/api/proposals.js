@@ -6,6 +6,49 @@ import { getDecreeDayInfo, applyModeToOwnerDropper, describeSchedule } from '../
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_MODES = new Set(['dad', 'mom', 'dad-mom', 'mom-dad', 'keep']);
 
+function buildValidatedChanges(rawChanges, customHolidays) {
+  if (!Array.isArray(rawChanges) || rawChanges.length === 0 || rawChanges.length > 31) {
+    return { error: 'Include between 1 and 31 dates in a proposal.' };
+  }
+  const holidayCache = {};
+  const seenDates = new Set();
+  const changes = [];
+
+  for (const item of rawChanges) {
+    const date = String(item.date || '').trim();
+    const mode = String(item.mode || 'keep').trim();
+    if (!ISO_RE.test(date)) {
+      return { error: `Invalid date: ${date}` };
+    }
+    if (!VALID_MODES.has(mode)) {
+      return { error: `Invalid schedule mode for ${date}` };
+    }
+    if (seenDates.has(date)) {
+      return { error: `Duplicate date: ${date}` };
+    }
+    seenDates.add(date);
+
+    const [y, m, d] = date.split('-').map(Number);
+    const base = getDecreeDayInfo(y, m, d, customHolidays, holidayCache);
+    const originalSummary = base ? base.summary : '';
+    const applied = base ? applyModeToOwnerDropper(mode, base.owner, base.dropper) : { owner: null, dropper: null };
+    const proposedSummary = base
+      ? describeSchedule(applied.owner, applied.dropper, mode === 'keep' ? base.exception : null)
+      : mode;
+
+    changes.push({
+      date,
+      mode,
+      originalSummary,
+      proposedSummary,
+      detail: String(item.detail || '').trim(),
+    });
+  }
+
+  changes.sort((a, b) => a.date.localeCompare(b.date));
+  return { changes };
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -36,7 +79,7 @@ export default async function handler(req, res) {
       const { action } = body;
       const nowIso = new Date().toISOString();
 
-      // Create a new proposal — requires PIN
+      // 1. Ken creates a dad_to_mom swap proposal — REQUIRES Admin PIN
       if (action === 'create') {
         const auth = verifyEditPin(body.pin);
         if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
@@ -44,52 +87,14 @@ export default async function handler(req, res) {
         const title = String(body.title || '').trim();
         if (!title) return res.status(400).json({ error: 'Proposal title is required.' });
 
-        const rawChanges = Array.isArray(body.changes) ? body.changes : [];
-        if (rawChanges.length === 0 || rawChanges.length > 31) {
-          return res.status(400).json({ error: 'Include between 1 and 31 dates in a proposal.' });
-        }
-
         const data = await loadOverrides();
-        const holidayCache = {};
-        const seenDates = new Set();
-        const changes = [];
-
-        for (const item of rawChanges) {
-          const date = String(item.date || '').trim();
-          const mode = String(item.mode || 'keep').trim();
-          if (!ISO_RE.test(date)) {
-            return res.status(400).json({ error: `Invalid date: ${date}` });
-          }
-          if (!VALID_MODES.has(mode)) {
-            return res.status(400).json({ error: `Invalid schedule mode for ${date}` });
-          }
-          if (seenDates.has(date)) {
-            return res.status(400).json({ error: `Duplicate date in proposal: ${date}` });
-          }
-          seenDates.add(date);
-
-          const [y, m, d] = date.split('-').map(Number);
-          const base = getDecreeDayInfo(y, m, d, data.customHolidays, holidayCache);
-          const originalSummary = base ? base.summary : '';
-          const applied = base ? applyModeToOwnerDropper(mode, base.owner, base.dropper) : { owner: null, dropper: null };
-          const proposedSummary = base
-            ? describeSchedule(applied.owner, applied.dropper, mode === 'keep' ? base.exception : null)
-            : mode;
-
-          changes.push({
-            date,
-            mode,
-            originalSummary,
-            proposedSummary,
-            detail: String(item.detail || '').trim(),
-          });
-        }
-
-        changes.sort((a, b) => a.date.localeCompare(b.date));
+        const built = buildValidatedChanges(body.changes, data.customHolidays);
+        if (built.error) return res.status(400).json({ error: built.error });
 
         const id = crypto.randomBytes(6).toString('hex');
         const proposal = {
           id,
+          direction: 'dad_to_mom',
           title,
           note: String(body.note || '').trim(),
           proposedBy: String(body.proposedBy || 'Ken (Dad)').trim() || 'Ken (Dad)',
@@ -98,7 +103,7 @@ export default async function handler(req, res) {
           respondedAt: null,
           respondedBy: null,
           responseNote: '',
-          changes,
+          changes: built.changes,
         };
 
         data.proposals[id] = proposal;
@@ -106,7 +111,43 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, proposal, overrides: saved });
       }
 
-      // Respond (confirm or decline) — no PIN required, locked strictly to one pending proposal ID
+      // 2. Madu submits a separate mom_to_dad change request — NO PIN required, NEVER modifies calendar!
+      if (action === 'request') {
+        const data = await loadOverrides();
+        const openMomRequests = Object.values(data.proposals || {}).filter(
+          p => p.direction === 'mom_to_dad' && p.status === 'pending'
+        );
+        if (openMomRequests.length >= 10) {
+          return res.status(429).json({ error: 'Too many pending requests. Wait for existing requests to be reviewed.' });
+        }
+
+        const built = buildValidatedChanges(body.changes, data.customHolidays);
+        if (built.error) return res.status(400).json({ error: built.error });
+
+        const title = String(body.title || '').trim() || 'Schedule Change Request';
+        const id = crypto.randomBytes(6).toString('hex');
+        const proposal = {
+          id,
+          direction: 'mom_to_dad',
+          title,
+          note: String(body.note || '').trim(),
+          proposedBy: 'Madu (Mom)',
+          createdAt: body.createdAt && verifyEditPin(body.pin).ok ? String(body.createdAt) : nowIso,
+          status: 'pending',
+          respondedAt: null,
+          respondedBy: null,
+          responseNote: '',
+          changes: built.changes,
+        };
+
+        data.proposals[id] = proposal;
+        const saved = await saveOverrides(data);
+        return res.status(200).json({ success: true, proposal, overrides: saved });
+      }
+
+      // 3. Respond (confirm/approve or decline)
+      // - mom_to_dad requests REQUIRE Admin PIN (only Ken can approve/decline)
+      // - dad_to_mom proposals require NO PIN (Madu confirms/declines via her unique link, single-use)
       if (action === 'respond') {
         const id = String(body.id || '').trim();
         const decision = String(body.decision || '').trim();
@@ -125,7 +166,13 @@ export default async function handler(req, res) {
           });
         }
 
-        const responder = String(body.respondedBy || 'Madu (Mom)').trim() || 'Madu (Mom)';
+        const isMomRequest = proposal.direction === 'mom_to_dad';
+        if (isMomRequest) {
+          const auth = verifyEditPin(body.pin);
+          if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+        }
+
+        const responder = isMomRequest ? 'Ken (Dad)' : 'Madu (Mom)';
         const responseNote = String(body.responseNote || '').trim();
 
         proposal.status = decision === 'confirm' ? 'confirmed' : 'declined';
@@ -135,13 +182,15 @@ export default async function handler(req, res) {
 
         if (decision === 'confirm') {
           for (const ch of proposal.changes) {
+            // Keep ONLY the agreed terms on each date — responseNote stays on the proposal receipt only
             const noteParts = [proposal.title];
             if (ch.detail) noteParts.push(ch.detail);
-            if (responseNote) noteParts.push(`Note: ${responseNote}`);
             data.edits[ch.date] = {
               mode: ch.mode,
               note: noteParts.join(' · '),
-              by: `${proposal.proposedBy} · Confirmed by ${responder}`,
+              by: isMomRequest
+                ? `Requested by ${proposal.proposedBy} · Approved by ${responder}`
+                : `${proposal.proposedBy} · Confirmed by ${responder}`,
               at: nowIso,
               originalSummary: ch.originalSummary || '',
               proposalId: proposal.id,
@@ -156,7 +205,29 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, proposal, overrides: saved });
       }
 
-      // Cancel a pending proposal — requires PIN
+      // 4. Re-sync a confirmed proposal's applied date notes cleanly (strip mixed-in responseNote while preserving timestamps) — REQUIRES Admin PIN
+      if (action === 'cleanConfirmedEdits') {
+        const auth = verifyEditPin(body.pin);
+        if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+
+        const id = String(body.id || '').trim();
+        const data = await loadOverrides();
+        const proposal = data.proposals[id];
+        if (!proposal || proposal.status !== 'confirmed') {
+          return res.status(404).json({ error: 'Confirmed proposal not found.' });
+        }
+        for (const ch of proposal.changes) {
+          if (data.edits[ch.date] && data.edits[ch.date].proposalId === id) {
+            const noteParts = [proposal.title];
+            if (ch.detail) noteParts.push(ch.detail);
+            data.edits[ch.date].note = noteParts.join(' · ');
+          }
+        }
+        const saved = await saveOverrides(data);
+        return res.status(200).json({ success: true, overrides: saved });
+      }
+
+      // 5. Cancel a pending proposal — REQUIRES Admin PIN
       if (action === 'cancel') {
         const auth = verifyEditPin(body.pin);
         if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
@@ -177,7 +248,7 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, proposal, overrides: saved });
       }
 
-      // Delete a proposal from history — requires PIN (does not delete already-applied edits)
+      // 6. Delete a proposal from history — REQUIRES Admin PIN
       if (action === 'delete') {
         const auth = verifyEditPin(body.pin);
         if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
