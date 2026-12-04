@@ -37,7 +37,7 @@ export default function Home() {
   const [range, setRange] = useState(INITIAL_RANGE);
   const [selectedView, setSelectedView] = useState('upcoming');
   const [currentYM, setCurrentYM] = useState({ yr: 2026, mo: 12 });
-  const [bannerOpen, setBannerOpen] = useState(true);
+  const [bannerOpen, setBannerOpen] = useState(false);
   const [lastEditor, setLastEditor] = useState('Ken (Dad)');
 
   // PIN state (in-memory only for current browser session; verified server-side)
@@ -55,6 +55,9 @@ export default function Home() {
   const [editClosed, setEditClosed] = useState(false);
   const [editClosedNote, setEditClosedNote] = useState('');
   const [editNote, setEditNote] = useState('');
+  const [reqStartTime, setReqStartTime] = useState('');
+  const [reqEndTime, setReqEndTime] = useState('');
+  const [reqLocation, setReqLocation] = useState('Daycare / School');
   const [reqSubmitted, setReqSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -189,8 +192,11 @@ export default function Home() {
       setEditClosed(!!existingClosure);
       setEditClosedNote(existingClosure ? existingClosure.note || '' : '');
     } else {
-      setEditMode(initialMode === 'request' ? 'dad-mom' : 'keep');
+      setEditMode(initialMode === 'request' ? 'keep' : 'keep');
       setEditNote('');
+      setReqStartTime('');
+      setReqEndTime('');
+      setReqLocation('Daycare / School');
       setEditClosed(false);
       setEditClosedNote('');
     }
@@ -212,8 +218,11 @@ export default function Home() {
       setEditClosed(!!existingClosure);
       setEditClosedNote(existingClosure ? existingClosure.note || '' : '');
     } else if (nextMode === 'request') {
-      setEditMode('dad-mom');
+      setEditMode('keep');
       setEditNote('');
+      setReqStartTime('');
+      setReqEndTime('');
+      setReqLocation('Daycare / School');
     }
   }
 
@@ -222,10 +231,19 @@ export default function Home() {
       setPinError('Please select a date.');
       return;
     }
-    if (!editMode || editMode === 'keep') {
-      setPinError('Please select the schedule change you are requesting.');
+    if (!reqStartTime.trim() || !reqEndTime.trim()) {
+      setPinError('Please include both a pickup/start time and a return/end time.');
       return;
     }
+    const detailParts = [
+      `Pickup/Start: ${reqStartTime.trim()}`,
+      `Return/End: ${reqEndTime.trim()}`,
+      `Location: ${reqLocation}`,
+    ];
+    if (editNote.trim()) detailParts.push(editNote.trim());
+    const fullDetail = detailParts.join(' · ');
+    const isVisitOnly = editMode === 'keep';
+
     setSaving(true);
     setPinError('');
     try {
@@ -234,9 +252,11 @@ export default function Home() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'request',
-          title: `Change Request (${formatKeyDate(editDate)})`,
-          note: editNote.trim(),
-          changes: [{ date: editDate, mode: editMode, detail: editNote.trim() }],
+          title: isVisitOnly
+            ? `Visit Request (${formatKeyDate(editDate)})`
+            : `Change Request (${formatKeyDate(editDate)})`,
+          note: fullDetail,
+          changes: [{ date: editDate, mode: editMode, detail: fullDetail }],
         }),
       });
       const data = await res.json();
@@ -1274,24 +1294,59 @@ export default function Home() {
                       </div>
                     )}
 
-                    <label style={styles.label}>Requested Schedule</label>
+                    <label style={styles.label}>Type of Request</label>
                     <select
                       value={editMode}
                       onChange={e => setEditMode(e.target.value)}
                       style={styles.input}
                     >
-                      <option value="dad-mom">Dad drops / Mom picks up</option>
-                      <option value="mom">Mom full day</option>
-                      <option value="mom-dad">Mom drops / Dad picks up</option>
-                      <option value="dad">Dad full day</option>
+                      <option value="keep">Visit / Daytime only (same-day return, no overnight change)</option>
+                      <option value="dad-mom">Dad drops / Mom picks up (Mom overnight)</option>
+                      <option value="mom">Mom full day (Mom overnight)</option>
+                      <option value="mom-dad">Mom drops / Dad picks up (Dad overnight)</option>
+                      <option value="dad">Dad full day (Dad overnight)</option>
                     </select>
 
-                    <label style={styles.label}>Reason / Details (optional)</label>
+                    <div style={{display:'flex', gap:8}}>
+                      <div style={{flex:1}}>
+                        <label style={styles.label}>Pickup / Start Time *</label>
+                        <input
+                          type="text"
+                          value={reqStartTime}
+                          onChange={e => { setReqStartTime(e.target.value); setPinError(''); }}
+                          placeholder="e.g. 5:00 PM or Daycare"
+                          style={styles.input}
+                        />
+                      </div>
+                      <div style={{flex:1}}>
+                        <label style={styles.label}>Return / End Time *</label>
+                        <input
+                          type="text"
+                          value={reqEndTime}
+                          onChange={e => { setReqEndTime(e.target.value); setPinError(''); }}
+                          placeholder="e.g. 7:30 PM or Next AM"
+                          style={styles.input}
+                        />
+                      </div>
+                    </div>
+
+                    <label style={styles.label}>Exchange Location</label>
+                    <select
+                      value={reqLocation}
+                      onChange={e => setReqLocation(e.target.value)}
+                      style={styles.input}
+                    >
+                      <option value="Daycare / School">Daycare / School</option>
+                      <option value="Market 32, Bristol">Market 32, Bristol</option>
+                      <option value="Other (specify in note)">Other (specify in note)</option>
+                    </select>
+
+                    <label style={styles.label}>Reason / Additional Note (optional)</label>
                     <input
                       type="text"
                       value={editNote}
                       onChange={e => setEditNote(e.target.value)}
-                      placeholder="e.g. Would like to see the kids after school"
+                      placeholder="e.g. Dinner visit after daycare"
                       style={styles.input}
                     />
 
