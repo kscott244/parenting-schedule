@@ -86,6 +86,9 @@ export default function Home() {
   const [activeProposalError, setActiveProposalError] = useState('');
   const [respondNote, setRespondNote] = useState('');
   const [responding, setResponding] = useState(false);
+  const [commentText, setCommentText] = useState('');
+  const [commentBy, setCommentBy] = useState('Ken (Dad)');
+  const [postingComment, setPostingComment] = useState(false);
 
   useEffect(() => {
     const now = new Date();
@@ -255,8 +258,15 @@ export default function Home() {
           title: isVisitOnly
             ? `Visit Request (${formatKeyDate(editDate)})`
             : `Change Request (${formatKeyDate(editDate)})`,
-          note: fullDetail,
-          changes: [{ date: editDate, mode: editMode, detail: fullDetail }],
+          note: editNote.trim(),
+          changes: [{
+            date: editDate,
+            mode: editMode,
+            startTime: reqStartTime.trim(),
+            endTime: reqEndTime.trim(),
+            location: reqLocation,
+            detail: fullDetail,
+          }],
         }),
       });
       const data = await res.json();
@@ -907,7 +917,73 @@ export default function Home() {
     setPinInput(sessionPin);
     setActiveProposalError('');
     setRespondNote('');
+    setCommentText('');
+    setCommentBy(proposal.direction === 'mom_to_dad' ? 'Ken (Dad)' : 'Madu (Mom)');
     setActiveProposal(proposal);
+  }
+
+  async function postProposalComment() {
+    if (!activeProposal) return;
+    const text = commentText.trim();
+    if (!text) {
+      setActiveProposalError('Please enter a comment.');
+      return;
+    }
+    const isKen = commentBy === 'Ken (Dad)';
+    const trimmedPin = pinInput.trim();
+    if (isKen && !trimmedPin) {
+      setActiveProposalError('Enter your Admin PIN to post a comment as Ken (Dad).');
+      return;
+    }
+    setPostingComment(true);
+    setActiveProposalError('');
+    try {
+      const res = await fetch('/api/proposals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'comment',
+          id: activeProposal.id,
+          by: commentBy,
+          text,
+          pin: isKen ? trimmedPin : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not post comment.');
+      if (isKen && trimmedPin) setSessionPin(trimmedPin);
+      setActiveProposal(data.proposal);
+      setCommentText('');
+      if (data.overrides) {
+        setOverrides({
+          closures: data.overrides.closures || {},
+          edits: data.overrides.edits || {},
+          customHolidays: data.overrides.customHolidays || {},
+          proposals: data.overrides.proposals || {},
+        });
+      }
+    } catch (e) {
+      setActiveProposalError(e.message || 'Could not post comment.');
+    }
+    setPostingComment(false);
+  }
+
+  function startCounterProposal(proposal) {
+    setActiveProposal(null);
+    setPropTab('new');
+    setCreatedProposal(null);
+    setPropTitle(`Counter-Proposal: ${proposal.title}`);
+    setPropNote('Counter-proposal with exact times — tap Confirm to update calendar.');
+    setPropRows(
+      (proposal.changes || []).map(c => ({
+        date: c.date,
+        mode: c.mode || 'dad-mom',
+        detail: '',
+      }))
+    );
+    setPinInput(sessionPin);
+    setPinError('');
+    setPropModalOpen(true);
   }
 
   function handleDayCellClick(iso, info) {
@@ -1999,22 +2075,108 @@ export default function Home() {
                         <div style={{fontSize:11, color:'#444'}}>
                           <span>Current: <em>{c.originalSummary || 'Regular'}</em></span>
                           {' → '}
-                          <strong style={{color:'#047857'}}>New: {c.proposedSummary}</strong>
+                          <strong style={{color:'#047857'}}>
+                            {activeProposal.direction === 'mom_to_dad' ? 'Requested' : 'New'}: {c.proposedSummary}
+                          </strong>
                         </div>
-                        {c.detail && (
-                          <div style={{fontSize:11, color:'#555', marginTop:2}}>{c.detail}</div>
+                        {(c.startTime || c.endTime) ? (
+                          <div style={styles.timeStrip}>
+                            🕒 <strong>Start:</strong> {c.startTime || '—'} · <strong>Return:</strong> {c.endTime || '—'}
+                            {c.location ? ` · 📍 ${c.location}` : ''}
+                          </div>
+                        ) : activeProposal.direction === 'mom_to_dad' ? (
+                          <div style={styles.missingTimeBadge}>
+                            ⚠️ No pickup / return times specified
+                          </div>
+                        ) : null}
+                        {c.detail && !c.startTime && (
+                          <div style={{fontSize:11, color:'#555', marginTop:3}}>{c.detail}</div>
                         )}
                       </div>
                     ))}
+                  </div>
+
+                  {/* Comments / Discussion Thread */}
+                  <div style={styles.commentsBox}>
+                    <div style={{fontSize:11, fontWeight:'bold', color:'#374151', marginBottom:6}}>
+                      💬 Comments &amp; Clarifications ({(activeProposal.comments || []).length})
+                    </div>
+                    {(activeProposal.comments || []).length > 0 ? (
+                      <div style={{marginBottom:8}}>
+                        {activeProposal.comments.map((cm, idx) => (
+                          <div key={cm.id || idx} style={styles.commentItem}>
+                            <div style={{fontSize:10, color:'#555', marginBottom:2}}>
+                              <strong>{cm.by}</strong> · {formatTimestamp(cm.at)}
+                            </div>
+                            <div style={{fontSize:12, color:'#111'}}>{cm.text}</div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div style={{fontSize:11, color:'#777', marginBottom:8}}>
+                        No comments yet. Use this to ask for exact times or discuss a counter.
+                      </div>
+                    )}
+
+                    <div style={{display:'flex', gap:6, marginBottom:6}}>
+                      {EDITORS.map(name => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => setCommentBy(name)}
+                          style={{
+                            ...styles.smallGrayBtn,
+                            flex:1,
+                            background: commentBy === name ? '#222' : 'white',
+                            color: commentBy === name ? 'white' : '#333',
+                            borderColor: commentBy === name ? '#222' : '#ccc',
+                          }}
+                        >
+                          {name === 'Ken (Dad)' ? '🔒 Ken (Dad)' : 'Madu (Mom)'}
+                        </button>
+                      ))}
+                    </div>
+
+                    {commentBy === 'Ken (Dad)' && activeProposal.status !== 'pending' && (
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        value={pinInput}
+                        onChange={e => { setPinInput(e.target.value); setActiveProposalError(''); }}
+                        placeholder="Admin PIN (for Ken)"
+                        style={{...styles.input, marginBottom:6, padding:'7px 8px', fontSize:12}}
+                      />
+                    )}
+
+                    <div style={{display:'flex', gap:6}}>
+                      <input
+                        type="text"
+                        value={commentText}
+                        onChange={e => setCommentText(e.target.value)}
+                        placeholder="e.g. What pickup & return times are you asking for?"
+                        style={{...styles.input, marginBottom:0, flex:1, padding:'7px 8px', fontSize:12}}
+                      />
+                      <button
+                        type="button"
+                        onClick={postProposalComment}
+                        disabled={postingComment}
+                        style={{...styles.viewBlueBtn, padding:'7px 12px'}}
+                      >
+                        {postingComment ? '...' : 'Send'}
+                      </button>
+                    </div>
                   </div>
 
                   {activeProposalError && <div style={styles.pinErrorBox}>{activeProposalError}</div>}
 
                   {activeProposal.status === 'pending' ? (
                     <div>
-                      {activeProposal.direction === 'mom_to_dad' && (
+                      {(activeProposal.direction === 'mom_to_dad' || commentBy === 'Ken (Dad)') && (
                         <>
-                          <label style={styles.label}>🔒 Admin PIN (Ken only — required to approve/decline)</label>
+                          <label style={styles.label}>🔒 Admin PIN (Ken only — required to approve/decline or comment as Ken)</label>
                           <input
                             type="password"
                             inputMode="numeric"
@@ -2062,6 +2224,15 @@ export default function Home() {
                               : '✅ Confirm & Update Calendar'}
                         </button>
                       </div>
+                      {activeProposal.direction === 'mom_to_dad' && (
+                        <button
+                          type="button"
+                          style={{...styles.rangeBtn, width:'100%', marginBottom:8, padding:'9px 10px', borderColor:PROP_COLOR, color:'#065f46'}}
+                          onClick={() => startCounterProposal(activeProposal)}
+                        >
+                          🔄 Counter-Propose (Send Exact Times Link)
+                        </button>
+                      )}
                       <button type="button" style={{...styles.cancelBtn, width:'100%', fontSize:12}} onClick={closeConfirmModal}>
                         Close / View Calendar Without Responding
                       </button>
@@ -2331,6 +2502,10 @@ const styles = {
   propActionBtn: { flex:1, padding:'10px', background:PROP_COLOR, color:'white', border:'none', borderRadius:6, fontSize:12, fontWeight:'bold', cursor:'pointer' },
   confirmSuccessBox: { background:'#ecfdf5', border:'1.5px solid #10b981', borderRadius:8, padding:'10px 12px', fontSize:12, color:'#065f46', marginBottom:12, lineHeight:1.4 },
   confirmRow: { background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:7, padding:'8px 10px', marginBottom:6 },
+  timeStrip: { background:'#eff6ff', border:'1px solid #bfdbfe', color:'#1e3a8a', borderRadius:5, padding:'4px 7px', fontSize:11, marginTop:4 },
+  missingTimeBadge: { display:'inline-block', background:'#fef3c7', border:'1px solid #f59e0b', color:'#92400e', borderRadius:5, padding:'3px 7px', fontSize:10, fontWeight:'bold', marginTop:4 },
+  commentsBox: { background:'#f8fafc', border:'1px solid #e2e8f0', borderRadius:8, padding:'9px 10px', marginBottom:12 },
+  commentItem: { background:'white', border:'1px solid #e5e7eb', borderRadius:6, padding:'6px 8px', marginBottom:5 },
   confirmBigBtn: { flex:2, padding:'12px 10px', background:PROP_COLOR, color:'white', border:'none', borderRadius:7, fontSize:13, fontWeight:'bold', cursor:'pointer' },
   declineBtn: { flex:1, padding:'12px 10px', background:'#fee2e2', color:'#b91c1c', border:'none', borderRadius:7, fontSize:13, fontWeight:'bold', cursor:'pointer' },
   alertBanner: { maxWidth:700, margin:'0 auto 12px', background:'#fff4e5', border:'1.5px solid #d97706', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 3px rgba(217,119,6,0.18)' },

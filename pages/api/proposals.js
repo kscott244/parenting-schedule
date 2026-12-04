@@ -41,6 +41,9 @@ function buildValidatedChanges(rawChanges, customHolidays) {
       mode,
       originalSummary,
       proposedSummary,
+      startTime: String(item.startTime || '').trim(),
+      endTime: String(item.endTime || '').trim(),
+      location: String(item.location || '').trim(),
       detail: String(item.detail || '').trim(),
     });
   }
@@ -124,6 +127,17 @@ export default async function handler(req, res) {
         const built = buildValidatedChanges(body.changes, data.customHolidays);
         if (built.error) return res.status(400).json({ error: built.error });
 
+        const isAdminSeed = verifyEditPin(body.pin).ok;
+        if (!isAdminSeed) {
+          for (const ch of built.changes) {
+            if (!ch.startTime || !ch.endTime) {
+              return res.status(400).json({
+                error: `Please include both a pickup/start time and return/end time for ${ch.date}.`,
+              });
+            }
+          }
+        }
+
         const title = String(body.title || '').trim() || 'Schedule Change Request';
         const id = crypto.randomBytes(6).toString('hex');
         const proposal = {
@@ -132,11 +146,12 @@ export default async function handler(req, res) {
           title,
           note: String(body.note || '').trim(),
           proposedBy: 'Madu (Mom)',
-          createdAt: body.createdAt && verifyEditPin(body.pin).ok ? String(body.createdAt) : nowIso,
+          createdAt: body.createdAt && isAdminSeed ? String(body.createdAt) : nowIso,
           status: 'pending',
           respondedAt: null,
           respondedBy: null,
           responseNote: '',
+          comments: [],
           changes: built.changes,
         };
 
@@ -200,6 +215,37 @@ export default async function handler(req, res) {
           }
         }
 
+        data.proposals[id] = proposal;
+        const saved = await saveOverrides(data);
+        return res.status(200).json({ success: true, proposal, overrides: saved });
+      }
+
+      // 3b. Post a comment on a proposal/request (Ken's comments require Admin PIN so nobody can spoof Ken)
+      if (action === 'comment') {
+        const id = String(body.id || '').trim();
+        const text = String(body.text || '').trim();
+        const by = String(body.by || 'Madu (Mom)').trim();
+        if (!id || !text) {
+          return res.status(400).json({ error: 'Proposal ID and comment text are required.' });
+        }
+        if (text.length > 500) {
+          return res.status(400).json({ error: 'Comment must be 500 characters or less.' });
+        }
+        if (by === 'Ken (Dad)') {
+          const auth = verifyEditPin(body.pin);
+          if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
+        }
+
+        const data = await loadOverrides();
+        const proposal = data.proposals[id];
+        if (!proposal) return res.status(404).json({ error: 'Proposal not found.' });
+        if (!Array.isArray(proposal.comments)) proposal.comments = [];
+        proposal.comments.push({
+          id: crypto.randomBytes(4).toString('hex'),
+          by: by === 'Ken (Dad)' ? 'Ken (Dad)' : 'Madu (Mom)',
+          text,
+          at: nowIso,
+        });
         data.proposals[id] = proposal;
         const saved = await saveOverrides(data);
         return res.status(200).json({ success: true, proposal, overrides: saved });
