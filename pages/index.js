@@ -840,6 +840,90 @@ export default function Home() {
     [proposalsList]
   );
 
+  const pendingRequestsByDate = useMemo(() => {
+    const map = {};
+    for (const req of pendingMomRequests) {
+      for (const c of req.changes || []) {
+        if (!map[c.date]) map[c.date] = req;
+      }
+    }
+    return map;
+  }, [pendingMomRequests]);
+
+  // Group connected edits from the same confirmed proposal into 1 clean summary item
+  const groupedChanges = useMemo(() => {
+    const items = [];
+    const seenProposalIds = new Set();
+
+    for (const [date, edit] of Object.entries(overrides.edits || {})) {
+      if (edit.proposalId && overrides.proposals && overrides.proposals[edit.proposalId]) {
+        if (seenProposalIds.has(edit.proposalId)) continue;
+        seenProposalIds.add(edit.proposalId);
+        const prop = overrides.proposals[edit.proposalId];
+        items.push({
+          id: `prop-${prop.id}`,
+          type: 'SWAP',
+          date: prop.changes[0] ? prop.changes[0].date : date,
+          title: prop.title,
+          datesLabel: prop.changes.map(c => formatKeyDate(c.date)).join(', '),
+          by: edit.by || prop.proposedBy,
+          at: prop.respondedAt || edit.at,
+          proposal: prop,
+        });
+      } else {
+        const match = allChanges.find(a => a.id === `edit-${date}`);
+        items.push({
+          id: `edit-${date}`,
+          type: 'EDITED',
+          date,
+          title: formatFullDate(date),
+          datesLabel: match ? match.detail : (edit.note || 'Edited'),
+          by: edit.by || 'Parent',
+          at: edit.at || '',
+        });
+      }
+    }
+
+    for (const item of allChanges) {
+      if (item.type === 'CLOSED' || item.type === 'HOLIDAY EDITED') {
+        items.push({
+          id: item.id,
+          type: item.type,
+          date: item.date,
+          title: formatFullDate(item.date),
+          datesLabel: item.detail,
+          by: item.by,
+          at: item.at,
+          holidayKey: item.holidayKey,
+        });
+      }
+    }
+
+    items.sort((a, b) => a.date.localeCompare(b.date));
+    return items;
+  }, [overrides, allChanges]);
+
+  function openProposalPopup(proposal) {
+    setPinInput(sessionPin);
+    setActiveProposalError('');
+    setRespondNote('');
+    setActiveProposal(proposal);
+  }
+
+  function handleDayCellClick(iso, info) {
+    if (!info) return;
+    const pendingReq = pendingRequestsByDate[iso];
+    if (pendingReq) {
+      openProposalPopup(pendingReq);
+      return;
+    }
+    if (info.edit && info.edit.proposalId && overrides.proposals && overrides.proposals[info.edit.proposalId]) {
+      openProposalPopup(overrides.proposals[info.edit.proposalId]);
+      return;
+    }
+    openDayModal(iso);
+  }
+
   return (
     <>
       <Head>
@@ -850,7 +934,7 @@ export default function Home() {
       <div style={styles.page}>
         <h1 style={styles.h1}>Parenting Schedule</h1>
         <p style={styles.subtitle}>
-          Left = Drop-off · Right = Pickup · Non-daycare exchanges at Market 32, Bristol · Tap any date to request a change
+          Left = Drop-off · Right = Pickup · Non-daycare exchanges at Market 32, Bristol · Tap any date for details
         </p>
 
         {/* Legend */}
@@ -861,6 +945,7 @@ export default function Home() {
           <LegItemSplit left={MOM_COLOR} right={DAD_COLOR} label="Mom drops / Dad picks up" />
           <LegItemIcon color={HOL_COLOR} icon="★" label="Holiday (Decree)" />
           <LegItemIcon color={EDIT_COLOR} icon="✎" label="Edited" />
+          <LegItemIcon color="#2563eb" icon="📩" label="Pending Request" />
           <LegItemIcon color={DC_COLOR} icon="✕" label="Daycare Closed" />
         </div>
 
@@ -899,68 +984,41 @@ export default function Home() {
           </div>
         </div>
 
-        {/* Separate Pending Requests from Madu — NOT applied to calendar until Ken approves with PIN */}
-        {pendingMomRequests.length > 0 && (
-          <div style={styles.momReqBanner}>
-            <div style={styles.momReqHeader}>
-              <span>
-                📩 {pendingMomRequests.length} Pending {pendingMomRequests.length === 1 ? 'Request' : 'Requests'} from Madu (Not on Calendar Yet — Awaiting Ken&apos;s Approval)
-              </span>
+        {/* Compact 1-line Pending Requests from Madu — click View to read & Approve/Decline inside popup */}
+        {pendingMomRequests.map(req => (
+          <div
+            key={req.id}
+            style={styles.compactReqStrip}
+            onClick={() => openProposalPopup(req)}
+            role="button"
+            tabIndex={0}
+          >
+            <div style={{flex:1, minWidth:0}}>
+              <strong>📩 Pending Request from Madu:</strong>{' '}
+              <span>{req.changes.map(c => formatKeyDate(c.date)).join(', ')}</span>
             </div>
-            <div style={{padding:'8px 10px'}}>
-              {pendingMomRequests.map(req => (
-                <div key={req.id} style={styles.momReqCard}>
-                  <div style={{fontSize:12, fontWeight:'bold', color:'#1e3a8a', marginBottom:3}}>
-                    {req.title}
-                    <span style={{fontWeight:'normal', fontSize:10, color:'#555', marginLeft:6}}>
-                      {formatTimestamp(req.createdAt)}
-                    </span>
-                  </div>
-                  {req.changes.map(c => (
-                    <div key={c.date} style={{fontSize:11, color:'#222', marginBottom:3}}>
-                      <strong>{formatFullDate(c.date)}:</strong>{' '}
-                      <span>Current: <em>{c.originalSummary}</em></span> →{' '}
-                      <strong style={{color:'#1d4ed8'}}>Requested: {c.proposedSummary}</strong>
-                      {c.detail ? ` ("${c.detail}")` : ''}
-                    </div>
-                  ))}
-                  {req.note && (!req.changes[0] || req.note !== req.changes[0].detail) && (
-                    <div style={{fontSize:11, color:'#444', marginBottom:6}}>Note: &ldquo;{req.note}&rdquo;</div>
-                  )}
-                  <div style={{display:'flex', gap:6, marginTop:6, flexWrap:'wrap'}}>
-                    <button
-                      type="button"
-                      style={{...styles.smallGrayBtn, background:PROP_COLOR, color:'white', borderColor:PROP_COLOR}}
-                      onClick={() => reviewMomRequestInline(req, 'confirm')}
-                    >
-                      🔒 Approve &amp; Apply
-                    </button>
-                    <button
-                      type="button"
-                      style={{...styles.smallGrayBtn, background:'#fee2e2', color:'#b91c1c', borderColor:'#ef4444'}}
-                      onClick={() => reviewMomRequestInline(req, 'decline')}
-                    >
-                      🔒 Decline
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <button
+              type="button"
+              style={styles.viewBlueBtn}
+              onClick={e => { e.stopPropagation(); openProposalPopup(req); }}
+            >
+              View
+            </button>
           </div>
-        )}
+        ))}
 
-        {/* Pending Proposals from Ken Strip */}
+        {/* Compact Pending Proposals from Ken Strip */}
         {pendingDadProposals.length > 0 && (
           <div style={styles.pendingBanner} onClick={() => openProposalModal('list')} role="button" tabIndex={0}>
             <span>
-              🤝 {pendingDadProposals.length} Pending Swap {pendingDadProposals.length === 1 ? 'Proposal' : 'Proposals'} awaiting Madu&apos;s confirmation
+              🤝 {pendingDadProposals.length} Pending Swap {pendingDadProposals.length === 1 ? 'Proposal' : 'Proposals'} awaiting Madu
             </span>
-            <span style={{fontSize:11, textDecoration:'underline'}}>Manage / Copy Link</span>
+            <span style={{fontSize:11, fontWeight:'bold'}}>View</span>
           </div>
         )}
 
-        {/* Global Change Alert Banner — makes ANY edit/closure immediately obvious */}
-        {allChanges.length > 0 && (
+        {/* Compact Auto-Collapsed Active Changes Strip (grouped by swap, tap to expand) */}
+        {groupedChanges.length > 0 && (
           <div style={styles.alertBanner}>
             <div
               style={styles.alertHeader}
@@ -969,22 +1027,24 @@ export default function Home() {
               tabIndex={0}
             >
               <span>
-                ✎ {allChanges.length} Calendar {allChanges.length === 1 ? 'Change' : 'Changes'} Active (Edited / Closed)
+                ✎ {groupedChanges.length} Active Calendar {groupedChanges.length === 1 ? 'Change' : 'Changes'} ({allChanges.length} {allChanges.length === 1 ? 'day' : 'days'})
               </span>
-              <span style={{fontSize:11}}>{bannerOpen ? '▲ Hide' : '▼ Review'}</span>
+              <span style={{fontSize:11}}>{bannerOpen ? '▲ Hide' : '▼ View'}</span>
             </div>
             {bannerOpen && (
               <div style={styles.alertList}>
-                {allChanges.map(item => (
+                {groupedChanges.map(item => (
                   <div
                     key={item.id}
                     style={styles.alertRow}
                     onClick={() => {
                       ensureDateVisible(item.date);
-                      if (item.holidayKey) {
+                      if (item.proposal) {
+                        openProposalPopup(item.proposal);
+                      } else if (item.holidayKey) {
                         openHoliDiwaliModal(item.holidayKey.year, item.holidayKey.kind);
                       } else {
-                        openDayModal(item.date);
+                        openDayModal(item.date, 'admin');
                       }
                     }}
                   >
@@ -997,15 +1057,22 @@ export default function Home() {
                       {item.type}
                     </span>
                     <div style={{flex:1, minWidth:0}}>
-                      <div>
-                        <strong>{formatFullDate(item.date)}</strong> — {item.detail}
-                        {item.note ? ` (${item.note})` : ''}
-                      </div>
-                      <div style={{fontSize:10, color:'#7c4a03', marginTop:1}}>
-                        Changed by <strong>{item.by}</strong>
-                        {item.at ? ` · ${formatTimestamp(item.at)}` : ''}
-                      </div>
+                      <div style={{fontWeight:'bold', color:'#222'}}>{item.title}</div>
+                      <div style={{fontSize:10, color:'#555', marginTop:1}}>{item.datesLabel}</div>
                     </div>
+                    <button
+                      type="button"
+                      style={styles.resetSmallBtn}
+                      onClick={e => {
+                        e.stopPropagation();
+                        ensureDateVisible(item.date);
+                        if (item.proposal) openProposalPopup(item.proposal);
+                        else if (item.holidayKey) openHoliDiwaliModal(item.holidayKey.year, item.holidayKey.kind);
+                        else openDayModal(item.date, 'admin');
+                      }}
+                    >
+                      View
+                    </button>
                   </div>
                 ))}
               </div>
@@ -1069,7 +1136,8 @@ export default function Home() {
                       day={day}
                       iso={iso}
                       info={info}
-                      onSelect={() => info && openDayModal(iso)}
+                      pendingRequest={pendingRequestsByDate[iso] || null}
+                      onSelect={() => handleDayCellClick(iso, info)}
                     />
                   ))}
                 </div>
@@ -1078,76 +1146,77 @@ export default function Home() {
               {/* Keys */}
               {(monthEdits.length > 0 || monthClosures.length > 0 || monthHolidays.length > 0 || monthExceptions.length > 0) && (
                 <div>
-                  {monthEdits.length > 0 && (
-                    <div style={{...styles.keyBox, background:'#fff4e5', border:'1.5px solid #d97706'}}>
-                      <div style={{...styles.keyTitle, color:'#9a3412'}}>✎ Edited Dates (Manual Changes)</div>
-                      {monthEdits.map(({ iso, info }) => {
-                        const ed = info.edit;
-                        const ch = info.holiday && info.holiday.customHoliday;
-                        return (
-                          <div key={iso} style={styles.keyItem}>
-                            <div style={{...styles.keyBullet, background: EDIT_COLOR}} />
-                            <div style={{flex:1}}>
-                              <strong>{formatKeyDate(iso)}</strong>
-                              {ed && (
-                                <>
-                                  {' — '}
-                                  {ed.mode && ed.mode !== 'keep' && info.originalSummary !== info.effectiveSummary ? (
-                                    <>
-                                      <span>Was: <em>{info.originalSummary}</em></span>
-                                      {' → '}
-                                      <strong>Now: {info.effectiveSummary}</strong>
-                                    </>
-                                  ) : (
-                                    <span>{info.effectiveSummary}</span>
-                                  )}
-                                  {ed.note ? ` · "${ed.note}"` : ''}
-                                  <div style={styles.auditMeta}>
-                                    Edited by <strong>{ed.by || 'Parent'}</strong>
-                                    {ed.at ? ` · ${formatTimestamp(ed.at)}` : ''}
-                                  </div>
-                                </>
-                              )}
-                              {ch && (
-                                <>
-                                  {' — '}
-                                  <strong>{ch.label}</strong>
-                                  {ch.defaultDate && ch.defaultDate !== ch.date
-                                    ? ` moved from ${formatKeyDate(ch.defaultDate)} → ${formatKeyDate(ch.date)}`
-                                    : ' date confirmed'}
-                                  {ch.note ? ` · "${ch.note}"` : ''}
-                                  <div style={styles.auditMeta}>
-                                    Updated by <strong>{ch.by || 'Parent'}</strong>
-                                    {ch.at ? ` · ${formatTimestamp(ch.at)}` : ''}
-                                  </div>
-                                </>
-                              )}
+                  {monthEdits.length > 0 && (() => {
+                    // Group connected edits from the same confirmed swap into 1 clean row per month
+                    const groupedMonthRows = [];
+                    const seenProp = new Set();
+                    for (const { iso, info } of monthEdits) {
+                      const ed = info.edit;
+                      const ch = info.holiday && info.holiday.customHoliday;
+                      if (ed && ed.proposalId && overrides.proposals && overrides.proposals[ed.proposalId]) {
+                        if (seenProp.has(ed.proposalId)) continue;
+                        seenProp.add(ed.proposalId);
+                        const prop = overrides.proposals[ed.proposalId];
+                        const monthDates = monthEdits
+                          .filter(m => m.info.edit && m.info.edit.proposalId === ed.proposalId)
+                          .map(m => formatKeyDate(m.iso));
+                        groupedMonthRows.push({
+                          key: `prop-${ed.proposalId}`,
+                          isProposal: true,
+                          proposal: prop,
+                          label: prop.title,
+                          sub: monthDates.join(', '),
+                        });
+                      } else {
+                        groupedMonthRows.push({
+                          key: iso,
+                          isProposal: false,
+                          iso,
+                          info,
+                          ed,
+                          ch,
+                        });
+                      }
+                    }
+
+                    return (
+                      <div style={{...styles.keyBox, background:'#fff4e5', border:'1.5px solid #d97706'}}>
+                        <div style={{...styles.keyTitle, color:'#9a3412'}}>✎ Edited Dates</div>
+                        {groupedMonthRows.map(row => (
+                          row.isProposal ? (
+                            <div key={row.key} style={{...styles.keyItem, alignItems:'center'}}>
+                              <div style={{...styles.keyBullet, background: EDIT_COLOR}} />
+                              <div style={{flex:1}}>
+                                <strong>{row.label}</strong>
+                                <div style={styles.auditMeta}>{row.sub} · Confirmed swap</div>
+                              </div>
+                              <button
+                                onClick={() => openProposalPopup(row.proposal)}
+                                style={styles.resetSmallBtn}
+                              >
+                                View
+                              </button>
                             </div>
-                            <div style={{display:'flex', gap:4, flexShrink:0}}>
-                              {ed && (
-                                <button
-                                  onClick={() => deleteEditOnly(iso)}
-                                  style={styles.resetSmallBtn}
-                                  title="Restore default schedule"
-                                >
-                                  Reset
-                                </button>
-                              )}
-                              {ch && (
-                                <button
-                                  onClick={() => resetHoliDiwali(yr, ch.kind)}
-                                  style={styles.resetSmallBtn}
-                                  title="Restore default holiday date"
-                                >
-                                  Reset
-                                </button>
-                              )}
+                          ) : (
+                            <div key={row.key} style={{...styles.keyItem, alignItems:'center'}}>
+                              <div style={{...styles.keyBullet, background: EDIT_COLOR}} />
+                              <div style={{flex:1}}>
+                                <strong>{formatKeyDate(row.iso)}</strong>
+                                {' — '}
+                                {row.ch ? `${row.ch.label} moved` : row.info.effectiveSummary}
+                              </div>
+                              <button
+                                onClick={() => openDayModal(row.iso, 'admin')}
+                                style={styles.resetSmallBtn}
+                              >
+                                View
+                              </button>
                             </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                          )
+                        ))}
+                      </div>
+                    );
+                  })()}
 
                   {monthClosures.length > 0 && (
                     <div style={{...styles.keyBox, background:'#fffbea', border:'1px solid #e6c84e'}}>
@@ -2072,17 +2141,21 @@ export default function Home() {
   );
 }
 
-function DayCellFull({ day, iso, info, onSelect }) {
+function DayCellFull({ day, iso, info, pendingRequest, onSelect }) {
   if (!info) return <div style={styles.cell} />;
 
   const isClosed = !!info.closure;
   const isEdited = !!info.isEdited;
   const isExc = !!info.exception;
+  const hasPendingReq = !!pendingRequest;
   const holBadge = info.holiday ? info.holiday.badge : (info.postHolidayNote ? info.postHolidayNote.badge : null);
 
   let cellBg = '#fff';
   let cellShadow = 'none';
-  if (isEdited) {
+  if (hasPendingReq) {
+    cellBg = '#eff6ff';
+    cellShadow = 'inset 0 0 0 2px #2563eb';
+  } else if (isEdited) {
     cellBg = '#fff4e5';
     cellShadow = `inset 0 0 0 2px ${EDIT_COLOR}`;
   } else if (isClosed) {
@@ -2116,7 +2189,10 @@ function DayCellFull({ day, iso, info, onSelect }) {
   if (isClosed) {
     badges.push({ text: 'CLOSED', bg: 'white', color: '#333' });
   }
-  if (holBadge && !isExc && (!isEdited || info.isCustomHoliday)) {
+  if (hasPendingReq) {
+    badges.push({ text: 'REQ', bg: '#2563eb', color: 'white' });
+  }
+  if (holBadge && !isExc && (!isEdited || info.isCustomHoliday) && !hasPendingReq) {
     badges.push({ text: holBadge, bg: 'rgba(106, 0, 170, 0.92)', color: 'white' });
   }
   if (isEdited) {
@@ -2172,11 +2248,13 @@ function DayCellFull({ day, iso, info, onSelect }) {
       role="button"
       tabIndex={0}
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); } }}
-      title={`${iso} — ${info.effectiveSummary}${isEdited ? ' (EDITED)' : ''}${isClosed ? ' (Daycare Closed)' : ''} — Click to edit`}
+      title={`${iso} — ${info.effectiveSummary}${hasPendingReq ? ' (Pending Request — click to view)' : ''}${isEdited ? ' (EDITED)' : ''}${isClosed ? ' (Daycare Closed)' : ''}`}
     >
       <div style={styles.dayTopRow}>
         <span style={styles.dayNum}>{day}</span>
-        {isEdited ? (
+        {hasPendingReq ? (
+          <span style={{fontSize:9, color:'#2563eb', fontWeight:'bold', lineHeight:1}}>📩</span>
+        ) : isEdited ? (
           <span style={{fontSize:9, color: EDIT_COLOR, fontWeight:'bold', lineHeight:1}}>✎</span>
         ) : holBadge ? (
           <span style={{fontSize:8, color: HOL_COLOR, fontWeight:'bold', lineHeight:1}}>★</span>
@@ -2240,6 +2318,8 @@ const styles = {
   propBtn: { background:PROP_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   hdBtn: { background:HOL_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
   dcBtn: { background:DC_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  compactReqStrip: { maxWidth:700, margin:'0 auto 8px', background:'#eff6ff', border:'1.5px solid #2563eb', borderRadius:8, padding:'8px 12px', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, fontSize:12, color:'#1e3a8a', cursor:'pointer' },
+  viewBlueBtn: { background:'#2563eb', color:'white', border:'none', borderRadius:6, padding:'5px 12px', fontSize:11, fontWeight:'bold', cursor:'pointer', flexShrink:0 },
   momReqBanner: { maxWidth:700, margin:'0 auto 12px', background:'#eff6ff', border:'1.5px solid #2563eb', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 3px rgba(37,99,235,0.18)' },
   momReqHeader: { padding:'8px 12px', background:'#dbeafe', color:'#1e3a8a', fontSize:12, fontWeight:'bold' },
   momReqCard: { background:'white', border:'1px solid #bfdbfe', borderRadius:7, padding:'9px 10px', marginBottom:6 },
