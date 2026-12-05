@@ -21,12 +21,12 @@ import {
   describeSchedule,
 } from '../lib/schedule';
 
-const DAD_COLOR   = '#4472C4';
-const MOM_COLOR   = '#E85555';
+const DAD_COLOR   = '#3b82f6';
+const MOM_COLOR   = '#ef4444';
 const HOL_COLOR   = '#7c3aed';
 const EXC_COLOR   = '#8e44ad';
-const DC_COLOR    = '#e6a817';
-const EDIT_COLOR  = '#d97706';
+const DC_COLOR    = '#d97706';
+const EDIT_COLOR  = '#ea580c';
 const PROP_COLOR  = '#059669';
 
 const INITIAL_RANGE = getDefaultRange(2026, 12);
@@ -37,7 +37,11 @@ export default function Home() {
   const [range, setRange] = useState(INITIAL_RANGE);
   const [selectedView, setSelectedView] = useState('upcoming');
   const [currentYM, setCurrentYM] = useState({ yr: 2026, mo: 12 });
+  const [todayIso, setTodayIso] = useState('');
   const [bannerOpen, setBannerOpen] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [adminMenuOpen, setAdminMenuOpen] = useState(false);
+  const [openHolidayMonths, setOpenHolidayMonths] = useState({});
   const [lastEditor, setLastEditor] = useState('Ken (Dad)');
 
   // PIN state (in-memory only for current browser session; verified server-side)
@@ -94,7 +98,9 @@ export default function Home() {
     const now = new Date();
     const yr = now.getFullYear();
     const mo = now.getMonth() + 1;
+    const day = now.getDate();
     setCurrentYM({ yr, mo });
+    setTodayIso(isoFromParts(yr, mo, day));
     setRange(getDefaultRange(yr, mo));
 
     try {
@@ -1008,29 +1014,48 @@ export default function Home() {
       </Head>
 
       <div style={styles.page}>
-        <h1 style={styles.h1}>Parenting Schedule</h1>
-        <p style={styles.subtitle}>
-          Left = Drop-off · Right = Pickup · Non-daycare exchanges at Market 32, Bristol · Tap any date for details
-        </p>
+        <div style={styles.headerWrap}>
+          <h1 style={styles.h1}>Parenting Schedule</h1>
 
-        {/* Legend */}
-        <div style={styles.legend}>
-          <LegItem color={DAD_COLOR} label="Dad full day" />
-          <LegItem color={MOM_COLOR} label="Mom full day" />
-          <LegItemSplit left={DAD_COLOR} right={MOM_COLOR} label="Dad drops / Mom picks up" />
-          <LegItemSplit left={MOM_COLOR} right={DAD_COLOR} label="Mom drops / Dad picks up" />
-          <LegItemIcon color={HOL_COLOR} icon="★" label="Holiday (Decree)" />
-          <LegItemIcon color={EDIT_COLOR} icon="✎" label="Edited" />
-          <LegItemIcon color="#2563eb" icon="📩" label="Pending Request" />
-          <LegItemIcon color={DC_COLOR} icon="✕" label="Daycare Closed" />
+          {/* Compact 1-line Legend with tap-to-expand Key */}
+          <div style={styles.legendCompact}>
+            <LegItem color={DAD_COLOR} label="Dad" />
+            <LegItem color={MOM_COLOR} label="Mom" />
+            <LegItemSplit left={DAD_COLOR} right={MOM_COLOR} label="Drop / Pickup" />
+            <button
+              type="button"
+              onClick={() => setLegendOpen(o => !o)}
+              style={styles.keyToggleBtn}
+            >
+              {legendOpen ? 'Hide Key ▲' : 'Key ▾'}
+            </button>
+          </div>
+
+          {legendOpen && (
+            <div style={styles.legendExpanded}>
+              <div style={styles.legend}>
+                <LegItem color={DAD_COLOR} label="Dad full day" />
+                <LegItem color={MOM_COLOR} label="Mom full day" />
+                <LegItemSplit left={DAD_COLOR} right={MOM_COLOR} label="Dad drops / Mom picks up" />
+                <LegItemSplit left={MOM_COLOR} right={DAD_COLOR} label="Mom drops / Dad picks up" />
+                <LegItemIcon color={HOL_COLOR} icon="★" label="Holiday (Decree)" />
+                <LegItemIcon color={EDIT_COLOR} icon="✎" label="Edited" />
+                <LegItemIcon color="#2563eb" icon="📩" label="Pending Request" />
+                <LegItemIcon color={DC_COLOR} icon="✕" label="Daycare Closed" />
+              </div>
+              <div style={{textAlign:'center', fontSize:10, color:'#64748b', marginTop:6}}>
+                Left = Drop-off · Right = Pickup · Non-daycare exchanges at Market 32, Bristol · Tap any date for details
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Controls bar */}
+        {/* Clean 1-row Controls Bar */}
         <div style={styles.controlsBar}>
           <div style={styles.yearControl}>
-            <label htmlFor="year-select" style={styles.yearLabel}>View:</label>
             <select
               id="year-select"
+              aria-label="View year"
               value={selectedView}
               onChange={e => handleViewChange(e.target.value)}
               style={styles.yearSelect}
@@ -1044,18 +1069,12 @@ export default function Home() {
               ))}
             </select>
           </div>
-          <div style={{display:'flex', gap:6, flexWrap:'wrap', justifyContent:'flex-end'}}>
+          <div style={{display:'flex', gap:8, alignItems:'center'}}>
             <button style={styles.reqBtn} onClick={() => openDayModal('', 'request')}>
-              📩 Request Change
+              📩 Request
             </button>
-            <button style={styles.propBtn} onClick={() => openProposalModal('new')}>
-              🔒 Propose Swap
-            </button>
-            <button style={styles.hdBtn} onClick={() => openHoliDiwaliModal(Math.max(2027, currentYM.yr), 'holi')}>
-              🔒 Holi / Diwali
-            </button>
-            <button style={styles.dcBtn} onClick={() => openDayModal('', 'admin')}>
-              🔒 Admin Edit
+            <button style={styles.adminMenuBtn} onClick={() => setAdminMenuOpen(true)}>
+              🔒 Admin ▾
             </button>
           </div>
         </div>
@@ -1212,6 +1231,7 @@ export default function Home() {
                       day={day}
                       iso={iso}
                       info={info}
+                      isToday={iso === todayIso}
                       pendingRequest={pendingRequestsByDate[iso] || null}
                       onSelect={() => handleDayCellClick(iso, info)}
                     />
@@ -1319,27 +1339,47 @@ export default function Home() {
                     </div>
                   )}
 
-                  {monthHolidays.length > 0 && (
-                    <div style={{...styles.keyBox, background:'#f5f0ff', border:'1px solid #c9b0f0'}}>
-                      <div style={{...styles.keyTitle, color:'#5a00aa'}}>★ Holidays (Aug 12, 2026 Decree)</div>
-                      {monthHolidays.map(item => (
-                        <div key={item.key} style={styles.keyItem}>
-                          <div style={{...styles.keyBullet, background: HOL_COLOR}} />
-                          <div style={{flex:1}}>
-                            <strong>{item.dateLabel} — {item.title}:</strong> {item.detail}
-                          </div>
-                          {(item.isTentative || item.isCustomHoliday) && (
-                            <button
-                              onClick={() => openHoliDiwaliModal(yr, item.key.includes('holi') || item.title.includes('Holi') ? 'holi' : 'diwali')}
-                              style={styles.inlineActionBtn}
-                            >
-                              Edit Date
-                            </button>
-                          )}
+                  {monthHolidays.length > 0 && (() => {
+                    const mKey = `${yr}-${mo}`;
+                    const isHolOpen = !!openHolidayMonths[mKey];
+                    return (
+                      <div style={{...styles.keyBox, background:'#f8f5ff', border:'1px solid #ddd6fe'}}>
+                        <div
+                          style={{display:'flex', justifyContent:'space-between', alignItems:'center', cursor:'pointer'}}
+                          onClick={() => setOpenHolidayMonths(prev => ({ ...prev, [mKey]: !prev[mKey] }))}
+                          role="button"
+                          tabIndex={0}
+                        >
+                          <span style={{...styles.keyTitle, color:'#5b21b6', marginBottom:0}}>
+                            ★ {monthHolidays.length} {monthHolidays.length === 1 ? 'Holiday' : 'Holidays'} in {MONTH_NAMES[mo - 1]}
+                          </span>
+                          <span style={{fontSize:11, fontWeight:'600', color:'#6d28d9'}}>
+                            {isHolOpen ? '▲ Hide' : '▼ Details'}
+                          </span>
                         </div>
-                      ))}
-                    </div>
-                  )}
+                        {isHolOpen && (
+                          <div style={{marginTop:8}}>
+                            {monthHolidays.map(item => (
+                              <div key={item.key} style={styles.keyItem}>
+                                <div style={{...styles.keyBullet, background: HOL_COLOR}} />
+                                <div style={{flex:1}}>
+                                  <strong>{item.dateLabel} — {item.title}:</strong> {item.detail}
+                                </div>
+                                {(item.isTentative || item.isCustomHoliday) && (
+                                  <button
+                                    onClick={() => openHoliDiwaliModal(yr, item.key.includes('holi') || item.title.includes('Holi') ? 'holi' : 'diwali')}
+                                    style={styles.inlineActionBtn}
+                                  >
+                                    Edit Date
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {monthExceptions.length > 0 && (
                     <div style={{...styles.keyBox, background:'#f5f0ff', border:'1px solid #c9b0f0'}}>
@@ -2278,6 +2318,64 @@ export default function Home() {
           </div>
         )}
 
+        {/* Sleek Admin Menu Bottom Sheet */}
+        {adminMenuOpen && (
+          <div style={styles.overlay} onClick={e => { if (e.target === e.currentTarget) setAdminMenuOpen(false); }}>
+            <div style={styles.modal}>
+              <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:14}}>
+                <h3 style={{fontSize:16, margin:0, color:'#0f172a'}}>🔒 Admin Tools</h3>
+                <button onClick={() => setAdminMenuOpen(false)} style={{...styles.delBtn, color:'#64748b', fontSize:18}}>✕</button>
+              </div>
+              <div style={{display:'flex', flexDirection:'column', gap:8}}>
+                <button
+                  type="button"
+                  style={styles.menuRowBtn}
+                  onClick={() => { setAdminMenuOpen(false); openProposalModal('new'); }}
+                >
+                  <span style={{fontSize:18}}>🤝</span>
+                  <div style={{textAlign:'left'}}>
+                    <div style={{fontWeight:'700', fontSize:13, color:'#0f172a'}}>Propose Swap</div>
+                    <div style={{fontSize:11, color:'#64748b'}}>Create a 1-tap confirmation link for Madu</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  style={styles.menuRowBtn}
+                  onClick={() => { setAdminMenuOpen(false); openDayModal('', 'admin'); }}
+                >
+                  <span style={{fontSize:18}}>✏️</span>
+                  <div style={{textAlign:'left'}}>
+                    <div style={{fontWeight:'700', fontSize:13, color:'#0f172a'}}>Edit Date / Daycare Closed</div>
+                    <div style={{fontSize:11, color:'#64748b'}}>Directly override a date or mark daycare closed</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  style={styles.menuRowBtn}
+                  onClick={() => { setAdminMenuOpen(false); openHoliDiwaliModal(Math.max(2027, currentYM.yr), 'holi'); }}
+                >
+                  <span style={{fontSize:18}}>🪔</span>
+                  <div style={{textAlign:'left'}}>
+                    <div style={{fontWeight:'700', fontSize:13, color:'#0f172a'}}>Set Holi / Diwali Dates</div>
+                    <div style={{fontSize:11, color:'#64748b'}}>Adjust Mom&apos;s confirmed holiday dates for any year</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  style={styles.menuRowBtn}
+                  onClick={() => { setAdminMenuOpen(false); openProposalModal('list'); }}
+                >
+                  <span style={{fontSize:18}}>📋</span>
+                  <div style={{textAlign:'left'}}>
+                    <div style={{fontWeight:'700', fontSize:13, color:'#0f172a'}}>Proposals &amp; Requests History ({proposalsList.length})</div>
+                    <div style={{fontSize:11, color:'#64748b'}}>View all pending, confirmed, and declined items</div>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Quick PIN Prompt Modal for inline Reset / Remove buttons */}
         {pinPrompt && (
           <div style={styles.overlay} onClick={e => { if (e.target === e.currentTarget) setPinPrompt(null); }}>
@@ -2312,7 +2410,7 @@ export default function Home() {
   );
 }
 
-function DayCellFull({ day, iso, info, pendingRequest, onSelect }) {
+function DayCellFull({ day, iso, info, isToday, pendingRequest, onSelect }) {
   if (!info) return <div style={styles.cell} />;
 
   const isClosed = !!info.closure;
@@ -2422,7 +2520,7 @@ function DayCellFull({ day, iso, info, pendingRequest, onSelect }) {
       title={`${iso} — ${info.effectiveSummary}${hasPendingReq ? ' (Pending Request — click to view)' : ''}${isEdited ? ' (EDITED)' : ''}${isClosed ? ' (Daycare Closed)' : ''}`}
     >
       <div style={styles.dayTopRow}>
-        <span style={styles.dayNum}>{day}</span>
+        <span style={isToday ? styles.todayNum : styles.dayNum}>{day}</span>
         {hasPendingReq ? (
           <span style={{fontSize:9, color:'#2563eb', fontWeight:'bold', lineHeight:1}}>📩</span>
         ) : isEdited ? (
@@ -2475,76 +2573,83 @@ function LegItemIcon({ color, icon, label }) {
 }
 
 const styles = {
-  page: { fontFamily:'Arial,sans-serif', background:'#f0f0f0', minHeight:'100vh', padding:'14px 8px', boxSizing:'border-box' },
-  h1: { textAlign:'center', fontSize:18, fontWeight:'bold', marginBottom:4, color:'#222' },
-  subtitle: { textAlign:'center', fontSize:10, color:'#555', marginBottom:12, lineHeight:1.4 },
-  legend: { display:'flex', justifyContent:'center', gap:10, marginBottom:14, flexWrap:'wrap', alignItems:'center' },
+  page: { fontFamily:'-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif', background:'#f8fafc', minHeight:'100vh', padding:'14px 10px 28px', boxSizing:'border-box', color:'#0f172a' },
+  headerWrap: { maxWidth:700, margin:'0 auto 10px' },
+  h1: { textAlign:'center', fontSize:20, fontWeight:'800', margin:'0 0 6px', color:'#0f172a', letterSpacing:'-0.3px' },
+  subtitle: { textAlign:'center', fontSize:11, color:'#64748b', marginBottom:10, lineHeight:1.4 },
+  legendCompact: { display:'flex', justifyContent:'center', alignItems:'center', gap:12, flexWrap:'wrap', marginBottom:4 },
+  keyToggleBtn: { background:'#e2e8f0', color:'#334155', border:'none', borderRadius:999, padding:'3px 9px', fontSize:10, fontWeight:'700', cursor:'pointer' },
+  legendExpanded: { background:'white', border:'1px solid #e2e8f0', borderRadius:10, padding:'10px 12px', marginTop:8, boxShadow:'0 1px 4px rgba(15,23,42,0.05)' },
+  legend: { display:'flex', justifyContent:'center', gap:10, flexWrap:'wrap', alignItems:'center' },
   legItem: { display:'flex', alignItems:'center', gap:5 },
-  controlsBar: { display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, flexWrap:'wrap', maxWidth:700, margin:'0 auto 12px', padding:'0 2px' },
+  controlsBar: { display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, maxWidth:700, margin:'0 auto 12px', padding:'0 2px' },
   yearControl: { display:'flex', alignItems:'center', gap:6 },
-  yearLabel: { fontSize:12, fontWeight:'bold', color:'#444' },
-  yearSelect: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'8px 10px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
-  rangeBtn: { background:'white', color:'#222', border:'1px solid #ccc', borderRadius:7, padding:'9px 16px', fontSize:12, fontWeight:'bold', cursor:'pointer', boxShadow:'0 1px 2px rgba(0,0,0,0.08)' },
-  reqBtn: { background:'#2563eb', color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
-  propBtn: { background:PROP_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
-  hdBtn: { background:HOL_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
-  dcBtn: { background:DC_COLOR, color:'white', border:'none', borderRadius:7, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
-  compactReqStrip: { maxWidth:700, margin:'0 auto 8px', background:'#eff6ff', border:'1.5px solid #2563eb', borderRadius:8, padding:'8px 12px', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, fontSize:12, color:'#1e3a8a', cursor:'pointer' },
-  viewBlueBtn: { background:'#2563eb', color:'white', border:'none', borderRadius:6, padding:'5px 12px', fontSize:11, fontWeight:'bold', cursor:'pointer', flexShrink:0 },
-  momReqBanner: { maxWidth:700, margin:'0 auto 12px', background:'#eff6ff', border:'1.5px solid #2563eb', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 3px rgba(37,99,235,0.18)' },
+  yearLabel: { fontSize:12, fontWeight:'700', color:'#475569' },
+  yearSelect: { background:'white', color:'#0f172a', border:'1px solid #cbd5e1', borderRadius:9, padding:'8px 12px', fontSize:13, fontWeight:'700', cursor:'pointer', boxShadow:'0 1px 2px rgba(15,23,42,0.04)' },
+  rangeBtn: { background:'white', color:'#0f172a', border:'1px solid #cbd5e1', borderRadius:10, padding:'10px 18px', fontSize:12, fontWeight:'700', cursor:'pointer', boxShadow:'0 1px 3px rgba(15,23,42,0.06)' },
+  reqBtn: { background:'#eff6ff', color:'#1d4ed8', border:'1.5px solid #bfdbfe', borderRadius:9, padding:'8px 12px', fontSize:12, fontWeight:'700', cursor:'pointer' },
+  adminMenuBtn: { background:'#0f172a', color:'white', border:'none', borderRadius:9, padding:'8px 13px', fontSize:12, fontWeight:'700', cursor:'pointer', boxShadow:'0 1px 3px rgba(15,23,42,0.18)' },
+  menuRowBtn: { display:'flex', alignItems:'center', gap:12, width:'100%', background:'#f8fafc', border:'1px solid #e2e8f0', borderRadius:10, padding:'12px 14px', cursor:'pointer', boxSizing:'border-box' },
+  propBtn: { background:PROP_COLOR, color:'white', border:'none', borderRadius:8, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  hdBtn: { background:HOL_COLOR, color:'white', border:'none', borderRadius:8, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  dcBtn: { background:DC_COLOR, color:'white', border:'none', borderRadius:8, padding:'9px 12px', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  compactReqStrip: { maxWidth:700, margin:'0 auto 8px', background:'#eff6ff', border:'1.5px solid #3b82f6', borderRadius:10, padding:'8px 12px', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, fontSize:12, color:'#1e3a8a', cursor:'pointer', boxShadow:'0 1px 3px rgba(59,130,246,0.12)' },
+  viewBlueBtn: { background:'#2563eb', color:'white', border:'none', borderRadius:7, padding:'5px 12px', fontSize:11, fontWeight:'700', cursor:'pointer', flexShrink:0 },
+  momReqBanner: { maxWidth:700, margin:'0 auto 12px', background:'#eff6ff', border:'1.5px solid #2563eb', borderRadius:10, overflow:'hidden', boxShadow:'0 1px 3px rgba(37,99,235,0.18)' },
   momReqHeader: { padding:'8px 12px', background:'#dbeafe', color:'#1e3a8a', fontSize:12, fontWeight:'bold' },
-  momReqCard: { background:'white', border:'1px solid #bfdbfe', borderRadius:7, padding:'9px 10px', marginBottom:6 },
-  pendingBanner: { maxWidth:700, margin:'0 auto 10px', background:'#ecfdf5', border:'1.5px solid #059669', borderRadius:8, padding:'9px 12px', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, fontSize:12, fontWeight:'bold', color:'#065f46', cursor:'pointer' },
-  propRowCard: { background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:7, padding:'8px', marginBottom:8 },
-  propHistoryCard: { background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:8, padding:'10px 12px', marginBottom:10 },
-  smallGrayBtn: { background:'white', border:'1px solid #ccc', color:'#333', borderRadius:5, padding:'4px 8px', fontSize:11, fontWeight:'bold', cursor:'pointer' },
-  linkBox: { background:'#f3f4f6', border:'1px solid #d1d5db', borderRadius:6, padding:'8px 10px', fontSize:11, fontFamily:'monospace', wordBreak:'break-all', color:'#111', marginBottom:10 },
-  propActionBtn: { flex:1, padding:'10px', background:PROP_COLOR, color:'white', border:'none', borderRadius:6, fontSize:12, fontWeight:'bold', cursor:'pointer' },
-  confirmSuccessBox: { background:'#ecfdf5', border:'1.5px solid #10b981', borderRadius:8, padding:'10px 12px', fontSize:12, color:'#065f46', marginBottom:12, lineHeight:1.4 },
-  confirmRow: { background:'#f9fafb', border:'1px solid #e5e7eb', borderRadius:7, padding:'8px 10px', marginBottom:6 },
-  timeStrip: { background:'#eff6ff', border:'1px solid #bfdbfe', color:'#1e3a8a', borderRadius:5, padding:'4px 7px', fontSize:11, marginTop:4 },
-  missingTimeBadge: { display:'inline-block', background:'#fef3c7', border:'1px solid #f59e0b', color:'#92400e', borderRadius:5, padding:'3px 7px', fontSize:10, fontWeight:'bold', marginTop:4 },
-  commentsBox: { background:'#f8fafc', border:'1px solid #e2e8f0', borderRadius:8, padding:'9px 10px', marginBottom:12 },
-  commentItem: { background:'white', border:'1px solid #e5e7eb', borderRadius:6, padding:'6px 8px', marginBottom:5 },
-  confirmBigBtn: { flex:2, padding:'12px 10px', background:PROP_COLOR, color:'white', border:'none', borderRadius:7, fontSize:13, fontWeight:'bold', cursor:'pointer' },
-  declineBtn: { flex:1, padding:'12px 10px', background:'#fee2e2', color:'#b91c1c', border:'none', borderRadius:7, fontSize:13, fontWeight:'bold', cursor:'pointer' },
-  alertBanner: { maxWidth:700, margin:'0 auto 12px', background:'#fff4e5', border:'1.5px solid #d97706', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 3px rgba(217,119,6,0.18)' },
-  alertHeader: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'8px 12px', background:'#fde6c4', color:'#9a3412', fontSize:12, fontWeight:'bold', cursor:'pointer' },
+  momReqCard: { background:'white', border:'1px solid #bfdbfe', borderRadius:8, padding:'9px 10px', marginBottom:6 },
+  pendingBanner: { maxWidth:700, margin:'0 auto 8px', background:'#ecfdf5', border:'1.5px solid #10b981', borderRadius:10, padding:'8px 12px', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, fontSize:12, fontWeight:'700', color:'#065f46', cursor:'pointer' },
+  propRowCard: { background:'#f8fafc', border:'1px solid #e2e8f0', borderRadius:8, padding:'8px', marginBottom:8 },
+  propHistoryCard: { background:'#f8fafc', border:'1px solid #e2e8f0', borderRadius:10, padding:'10px 12px', marginBottom:10 },
+  smallGrayBtn: { background:'white', border:'1px solid #cbd5e1', color:'#334155', borderRadius:6, padding:'4px 9px', fontSize:11, fontWeight:'700', cursor:'pointer' },
+  linkBox: { background:'#f1f5f9', border:'1px solid #cbd5e1', borderRadius:8, padding:'8px 10px', fontSize:11, fontFamily:'monospace', wordBreak:'break-all', color:'#0f172a', marginBottom:10 },
+  propActionBtn: { flex:1, padding:'10px', background:PROP_COLOR, color:'white', border:'none', borderRadius:8, fontSize:12, fontWeight:'700', cursor:'pointer' },
+  confirmSuccessBox: { background:'#ecfdf5', border:'1.5px solid #10b981', borderRadius:10, padding:'10px 12px', fontSize:12, color:'#065f46', marginBottom:12, lineHeight:1.4 },
+  confirmRow: { background:'#f8fafc', border:'1px solid #e2e8f0', borderRadius:8, padding:'8px 10px', marginBottom:6 },
+  timeStrip: { background:'#eff6ff', border:'1px solid #bfdbfe', color:'#1e3a8a', borderRadius:6, padding:'4px 8px', fontSize:11, marginTop:4 },
+  missingTimeBadge: { display:'inline-block', background:'#fef3c7', border:'1px solid #f59e0b', color:'#92400e', borderRadius:6, padding:'3px 7px', fontSize:10, fontWeight:'700', marginTop:4 },
+  commentsBox: { background:'#f8fafc', border:'1px solid #e2e8f0', borderRadius:10, padding:'10px', marginBottom:12 },
+  commentItem: { background:'white', border:'1px solid #e2e8f0', borderRadius:8, padding:'7px 9px', marginBottom:6 },
+  confirmBigBtn: { flex:2, padding:'12px 10px', background:PROP_COLOR, color:'white', border:'none', borderRadius:8, fontSize:13, fontWeight:'700', cursor:'pointer' },
+  declineBtn: { flex:1, padding:'12px 10px', background:'#fee2e2', color:'#b91c1c', border:'none', borderRadius:8, fontSize:13, fontWeight:'700', cursor:'pointer' },
+  alertBanner: { maxWidth:700, margin:'0 auto 12px', background:'#fff7ed', border:'1px solid #fdba74', borderRadius:10, overflow:'hidden' },
+  alertHeader: { display:'flex', justifyContent:'space-between', alignItems:'center', padding:'8px 12px', background:'#ffedd5', color:'#9a3412', fontSize:12, fontWeight:'700', cursor:'pointer' },
   alertList: { padding:'6px 10px' },
-  alertRow: { display:'flex', alignItems:'flex-start', gap:8, padding:'6px 4px', borderBottom:'1px solid #f5d3a1', fontSize:11, color:'#333', cursor:'pointer' },
-  alertPill: { color:'white', fontSize:9, fontWeight:'bold', padding:'2px 6px', borderRadius:4, flexShrink:0, marginTop:1, letterSpacing:0.3 },
-  month: { background:'white', borderRadius:8, overflow:'hidden', boxShadow:'0 1px 4px rgba(0,0,0,0.15)' },
-  monthTitle: { background:'#222', color:'white', textAlign:'center', fontSize:13, fontWeight:'bold', padding:7, letterSpacing:1 },
+  alertRow: { display:'flex', alignItems:'center', gap:8, padding:'7px 4px', borderBottom:'1px solid #fed7aa', fontSize:11, color:'#334155', cursor:'pointer' },
+  alertPill: { color:'white', fontSize:9, fontWeight:'700', padding:'2px 6px', borderRadius:5, flexShrink:0, letterSpacing:0.3 },
+  month: { background:'white', borderRadius:14, overflow:'hidden', border:'1px solid #e2e8f0', boxShadow:'0 2px 10px rgba(15,23,42,0.06)' },
+  monthTitle: { background:'#0f172a', color:'white', textAlign:'center', fontSize:13, fontWeight:'700', padding:'9px 10px', letterSpacing:'1.2px' },
   calGrid: { display:'grid', gridTemplateColumns:'repeat(7, 1fr)' },
-  dow: { textAlign:'center', fontSize:9, fontWeight:'bold', padding:'4px 1px', background:'#eee', border:'1px solid #ddd', color:'#555' },
-  cell: { border:'1px solid #e8e8e8', height:76, padding:'3px 2px 2px', display:'flex', flexDirection:'column', alignItems:'center', overflow:'hidden', boxSizing:'border-box' },
-  emptyCell: { border:'1px solid #e8e8e8', height:76, background:'#fafafa', boxSizing:'border-box' },
-  dayTopRow: { display:'flex', justifyContent:'space-between', alignItems:'center', width:'100%', padding:'0 2px', marginBottom:2, boxSizing:'border-box' },
-  dayNum: { fontSize:10, fontWeight:'bold', color:'#333', lineHeight:1 },
-  shape: { width:'92%', flex:1, borderRadius:5, overflow:'hidden', display:'flex', marginBottom:3 },
+  dow: { textAlign:'center', fontSize:10, fontWeight:'700', padding:'6px 1px', background:'#f8fafc', borderBottom:'1px solid #e2e8f0', color:'#64748b' },
+  cell: { borderRight:'1px solid #f1f5f9', borderBottom:'1px solid #f1f5f9', height:78, padding:'4px 3px 3px', display:'flex', flexDirection:'column', alignItems:'center', overflow:'hidden', boxSizing:'border-box' },
+  emptyCell: { borderRight:'1px solid #f1f5f9', borderBottom:'1px solid #f1f5f9', height:78, background:'#f8fafc', boxSizing:'border-box' },
+  dayTopRow: { display:'flex', justifyContent:'space-between', alignItems:'center', width:'100%', padding:'0 2px', marginBottom:3, boxSizing:'border-box' },
+  dayNum: { fontSize:11, fontWeight:'700', color:'#334155', lineHeight:1 },
+  todayNum: { fontSize:10, fontWeight:'800', color:'white', background:'#0f172a', borderRadius:999, padding:'2px 5px', lineHeight:1 },
+  shape: { width:'92%', flex:1, borderRadius:6, overflow:'hidden', display:'flex', marginBottom:3 },
   shapeFill: { width:'100%', height:'100%' },
   badgeOverlay: { position:'absolute', inset:0, display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:2, pointerEvents:'none' },
-  cellBadge: { borderRadius:4, padding:'1px 4px', fontSize:7, fontWeight:'bold', boxShadow:'0 1px 3px rgba(0,0,0,0.45)', letterSpacing:0.2, lineHeight:1.2, maxWidth:'94%', textAlign:'center', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' },
-  labelRow: { display:'flex', width:'95%', lineHeight:1, padding:'0 1px' },
-  labelCenter: { textAlign:'center', width:'100%', fontWeight:'bold', fontSize:8 },
-  keyBox: { borderRadius:'0 0 8px 8px', padding:'10px 14px', marginBottom:0 },
-  keyTitle: { fontSize:10, fontWeight:'bold', marginBottom:6, textTransform:'uppercase', letterSpacing:'0.4px' },
-  keyItem: { display:'flex', gap:8, alignItems:'flex-start', fontSize:11, color:'#333', marginBottom:5, lineHeight:1.4 },
-  keyBullet: { width:14, height:14, borderRadius:3, flexShrink:0, marginTop:1 },
-  auditMeta: { fontSize:10, color:'#777', marginTop:1 },
-  delBtn: { background:'none', border:'none', color:'#c0392b', fontSize:14, cursor:'pointer', padding:'0 4px', flexShrink:0 },
-  resetSmallBtn: { background:'white', border:'1px solid #d97706', color:'#9a3412', borderRadius:4, fontSize:10, fontWeight:'bold', padding:'2px 7px', cursor:'pointer', flexShrink:0 },
-  inlineActionBtn: { background:'white', border:'1px solid #7c3aed', color:'#5a00aa', borderRadius:4, fontSize:10, fontWeight:'bold', padding:'2px 7px', cursor:'pointer', flexShrink:0 },
-  overlay: { position:'fixed', inset:0, background:'rgba(0,0,0,0.5)', zIndex:100, display:'flex', alignItems:'flex-end', justifyContent:'center' },
-  modal: { background:'white', borderRadius:'16px 16px 0 0', padding:'20px 20px 32px', width:'100%', maxWidth:500, maxHeight:'90vh', overflowY:'auto', boxSizing:'border-box' },
-  defaultBox: { background:'#f5f5f7', border:'1px solid #ddd', borderRadius:7, padding:'8px 10px', marginBottom:12 },
-  existingAuditBox: { background:'#fff4e5', border:'1px solid #d97706', borderRadius:7, padding:'7px 10px', marginBottom:12, fontSize:11, color:'#9a3412', lineHeight:1.4 },
-  editorPill: { flex:1, padding:'9px 10px', border:'1.5px solid #ccc', borderRadius:7, fontSize:12, fontWeight:'bold', cursor:'pointer' },
-  checkboxRow: { display:'flex', alignItems:'center', gap:8, fontSize:12, fontWeight:'bold', color:'#333', marginBottom:12, cursor:'pointer' },
-  label: { display:'block', fontSize:12, fontWeight:'bold', color:'#444', marginBottom:5 },
-  input: { width:'100%', padding:'9px 10px', border:'1px solid #ccc', borderRadius:6, fontSize:13, marginBottom:12, boxSizing:'border-box' },
-  pinErrorBox: { background:'#fee2e2', border:'1px solid #ef4444', color:'#b91c1c', borderRadius:6, padding:'7px 10px', fontSize:12, fontWeight:'bold', marginBottom:10 },
-  cancelBtn: { flex:1, padding:10, background:'#eee', color:'#444', border:'none', borderRadius:6, fontSize:13, cursor:'pointer' },
-  resetModalBtn: { flex:1, padding:10, background:'#fee2e2', color:'#b91c1c', border:'none', borderRadius:6, fontSize:12, fontWeight:'bold', cursor:'pointer' },
-  saveEditBtn: { flex:1.3, padding:10, background:EDIT_COLOR, color:'white', border:'none', borderRadius:6, fontSize:13, fontWeight:'bold', cursor:'pointer' },
+  cellBadge: { borderRadius:4, padding:'1px 4px', fontSize:7, fontWeight:'800', boxShadow:'0 1px 2px rgba(0,0,0,0.35)', letterSpacing:0.2, lineHeight:1.2, maxWidth:'94%', textAlign:'center', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' },
+  labelRow: { display:'flex', width:'94%', lineHeight:1, padding:'0 1px' },
+  labelCenter: { textAlign:'center', width:'100%', fontWeight:'700', fontSize:8.5 },
+  keyBox: { borderRadius:10, padding:'9px 12px', marginTop:6 },
+  keyTitle: { fontSize:11, fontWeight:'700', marginBottom:6, letterSpacing:'0.2px' },
+  keyItem: { display:'flex', gap:8, alignItems:'flex-start', fontSize:11, color:'#334155', marginBottom:5, lineHeight:1.4 },
+  keyBullet: { width:12, height:12, borderRadius:3, flexShrink:0, marginTop:2 },
+  auditMeta: { fontSize:10, color:'#64748b', marginTop:1 },
+  delBtn: { background:'none', border:'none', color:'#dc2626', fontSize:14, cursor:'pointer', padding:'0 4px', flexShrink:0 },
+  resetSmallBtn: { background:'white', border:'1px solid #f59e0b', color:'#9a3412', borderRadius:6, fontSize:10, fontWeight:'700', padding:'3px 9px', cursor:'pointer', flexShrink:0 },
+  inlineActionBtn: { background:'white', border:'1px solid #7c3aed', color:'#5b21b6', borderRadius:6, fontSize:10, fontWeight:'700', padding:'3px 9px', cursor:'pointer', flexShrink:0 },
+  overlay: { position:'fixed', inset:0, background:'rgba(15,23,42,0.55)', zIndex:100, display:'flex', alignItems:'flex-end', justifyContent:'center' },
+  modal: { background:'white', borderRadius:'20px 20px 0 0', padding:'20px 20px 32px', width:'100%', maxWidth:500, maxHeight:'90vh', overflowY:'auto', boxSizing:'border-box', boxShadow:'0 -4px 24px rgba(15,23,42,0.18)' },
+  defaultBox: { background:'#f8fafc', border:'1px solid #e2e8f0', borderRadius:8, padding:'8px 10px', marginBottom:12 },
+  existingAuditBox: { background:'#fff7ed', border:'1px solid #fb923c', borderRadius:8, padding:'7px 10px', marginBottom:12, fontSize:11, color:'#9a3412', lineHeight:1.4 },
+  editorPill: { flex:1, padding:'9px 10px', border:'1.5px solid #cbd5e1', borderRadius:8, fontSize:12, fontWeight:'700', cursor:'pointer' },
+  checkboxRow: { display:'flex', alignItems:'center', gap:8, fontSize:12, fontWeight:'700', color:'#334155', marginBottom:12, cursor:'pointer' },
+  label: { display:'block', fontSize:12, fontWeight:'700', color:'#334155', marginBottom:5 },
+  input: { width:'100%', padding:'9px 10px', border:'1px solid #cbd5e1', borderRadius:8, fontSize:13, marginBottom:12, boxSizing:'border-box' },
+  pinErrorBox: { background:'#fee2e2', border:'1px solid #ef4444', color:'#b91c1c', borderRadius:8, padding:'7px 10px', fontSize:12, fontWeight:'700', marginBottom:10 },
+  cancelBtn: { flex:1, padding:10, background:'#f1f5f9', color:'#334155', border:'none', borderRadius:8, fontSize:13, fontWeight:'600', cursor:'pointer' },
+  resetModalBtn: { flex:1, padding:10, background:'#fee2e2', color:'#b91c1c', border:'none', borderRadius:8, fontSize:12, fontWeight:'700', cursor:'pointer' },
+  saveEditBtn: { flex:1.3, padding:10, background:EDIT_COLOR, color:'white', border:'none', borderRadius:8, fontSize:13, fontWeight:'700', cursor:'pointer' },
 };
